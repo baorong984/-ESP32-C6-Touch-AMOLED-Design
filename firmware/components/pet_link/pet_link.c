@@ -151,6 +151,16 @@ bool pet_link_send(const char *json_line)
     return true;
 }
 
+void pet_link_log(const char *msg)
+{
+    char buf[192];
+
+    snprintf(buf, sizeof(buf),
+             "{\"v\":%d,\"type\":\"log\",\"level\":\"info\",\"msg\":\"%s\"}",
+             PET_PROTO_VERSION, msg ? msg : "");
+    pet_link_send(buf);
+}
+
 static void send_err(const char *reason)
 {
     char buf[96];
@@ -294,6 +304,7 @@ static void handle_state(const cJSON *root)
 
     s_last_state_us = esp_timer_get_time();
     s_state_seq++;
+    st.action = s_action;
 
     if (s_on_state) {
         s_on_state(&st);

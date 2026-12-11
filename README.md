@@ -28,8 +28,9 @@ firmware/     ESP-IDF 工程（基于微雪官方例程改 CO5300 驱动）
     pet_atlas/  图集 Flash 存储
     pet_font/   主机下发字形缓存 + 自定义字体
     pet_anim/   动画调度
+    pet_guard/  防烧屏：像素位移、空闲降亮/熄屏、断连保护
 sim/          桌面无头预览器（同一份 pet_ui 代码，导出 PNG）
-tools/        真机冒烟测试脚本
+tools/        图集转码与真机冒烟测试脚本
 docs/         设计与协议文档
 ```
 
@@ -81,6 +82,18 @@ python tools\pet_smoke.py --port COM5 --atlas
 ```
 
 依赖：`pyserial`、`numpy`、`Pillow`。图集是程序生成的色块，不含任何真实桌宠素材。
+
+### 下发真实桌宠
+
+设备不能解码 WebP/GIF，换桌宠要先在主机侧转码成 RGB565 图集：
+
+```cmd
+python tools\make_atlas.py --pet-dir D:\Project\AI-WORKFOLOW-HARNESS\apps\electron\pet\assets\bamboo
+python tools\pet_smoke.py --port COM5 --atlas-file tools\out\bamboo
+```
+
+转码产物落在 `tools/out/`（已 gitignore，本仓库保持零素材）。精灵图各行对应哪个动作
+随桌宠而异，脚本按 `previews/*.gif` 的内容自动匹配行序，不写死顺序。
 
 ## 预览器
 

@@ -5,6 +5,7 @@
 #include "lvgl.h"
 #include "pet_crc.h"
 #include "pet_font.h"
+#include "pet_guard.h"
 #include "pet_ui.h"
 #include "png_writer.h"
 
@@ -210,19 +211,195 @@ static void install_stub_glyphs(const uint32_t *cps, size_t n, int base_line)
 
 static void fill_pet_frame(uint8_t *buf, uint16_t tint)
 {
-    for (int y = 0; y < PET_UI_PET_H; y++) {
-        for (int x = 0; x < PET_UI_PET_W; x++) {
+    for (int y = 0; y < PET_UI_FRAME_H; y++) {
+        for (int x = 0; x < PET_UI_FRAME_W; x++) {
             uint16_t v = (((x ^ y) & 0x10) != 0) ? tint : 0x0000;
-            int i = (y * PET_UI_PET_W + x) * 2;
+            int i = (y * PET_UI_FRAME_W + x) * 2;
             buf[i] = (uint8_t)(v >> 8);
             buf[i + 1] = (uint8_t)v;
         }
     }
 }
 
+/* ---------- 触摸与防烧屏验证 ---------- */
+
+static int g_fail;
+
+static void expect(bool ok, const char *what)
+{
+    printf("  %s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) {
+        g_fail++;
+    }
+}
+
+static lv_indev_t *g_indev;
+static lv_point_t g_tap;
+static bool g_tap_down;
+static int g_touch_on_pet;
+static int g_touch_elsewhere;
+
+static void indev_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    LV_UNUSED(indev);
+    data->point = g_tap;
+    data->state = g_tap_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    g_tap_down = false;
+}
+
+static void on_touch(bool on_pet)
+{
+    if (on_pet) {
+        g_touch_on_pet++;
+    } else {
+        g_touch_elsewhere++;
+    }
+}
+
+static void tap(int x, int y)
+{
+    g_tap.x = x;
+    g_tap.y = y;
+    g_tap_down = true;
+    render(20);
+}
+
+static void touch_checks(void)
+{
+    printf("scenario: touch hit test\n");
+    g_touch_on_pet = 0;
+    g_touch_elsewhere = 0;
+
+    tap(PET_UI_PET_X + 20, PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 1, "点桌宠区内 → on_pet=1");
+
+    tap(20, 420);
+    expect(g_touch_elsewhere == 1 && g_touch_on_pet == 1, "点计数区 → on_pet=0");
+
+    pet_ui_set_offset(2, -2);
+    tap(PET_UI_PET_X - 1, PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 1, "位移后旧左边缘外侧 → on_pet=0");
+    tap(PET_UI_PET_X + PET_UI_PET_W + 1, PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 2, "位移后新右边缘内侧 → on_pet=1");
+    pet_ui_set_offset(0, 0);
+}
+
+static uint8_t g_brightness;
+static bool g_display_on;
+static int g_shift_dx;
+static int g_shift_dy;
+static int g_shift_count;
+
+static void sim_set_brightness(uint8_t percent)
+{
+    g_brightness = percent;
+}
+
+static void sim_set_display_on(bool on)
+{
+    g_display_on = on;
+}
+
+static void sim_set_offset(int dx, int dy)
+{
+    g_shift_dx = dx;
+    g_shift_dy = dy;
+    g_shift_count++;
+    pet_ui_set_offset(dx, dy);
+}
+
+static void guard_checks(void)
+{
+    pet_guard_ops_t ops = { sim_set_brightness, sim_set_display_on,
+                            sim_set_offset };
+    int seen[25][2];
+    int64_t t = 0;
+    bool distinct = true;
+    bool in_range = true;
+    int i;
+
+    printf("scenario: burn-in guard\n");
+    pet_guard_init(&ops);
+    expect(g_brightness == 100 && g_display_on, "初始：全亮且亮屏");
+
+    pet_guard_tick(t, true);
+    g_shift_count = 0;
+    for (i = 0; i < 25; i++) {
+        pet_guard_activity(); /* 保持活跃，只观察位移 */
+        t += PET_GUARD_SHIFT_INTERVAL_MS;
+        pet_guard_tick(t, true);
+        seen[i][0] = g_shift_dx;
+        seen[i][1] = g_shift_dy;
+    }
+    for (i = 0; i < 25; i++) {
+        if (seen[i][0] < -PET_GUARD_SHIFT_RANGE ||
+            seen[i][0] > PET_GUARD_SHIFT_RANGE ||
+            seen[i][1] < -PET_GUARD_SHIFT_RANGE ||
+            seen[i][1] > PET_GUARD_SHIFT_RANGE) {
+            in_range = false;
+        }
+        for (int j = i + 1; j < 25; j++) {
+            if (seen[i][0] == seen[j][0] && seen[i][1] == seen[j][1]) {
+                distinct = false;
+            }
+        }
+    }
+    expect(g_shift_count == 25, "每 60s 位移一次，共 25 次");
+    expect(distinct, "25 个位移位置互不相同");
+    expect(in_range, "位移不超过 ±2px");
+
+    pet_guard_activity();
+    t += PET_GUARD_SHIFT_INTERVAL_MS;
+    pet_guard_tick(t, true);
+    expect(g_shift_dx == seen[0][0] && g_shift_dy == seen[0][1],
+           "第 26 次回到第 1 个位置");
+
+    pet_guard_activity();
+    pet_guard_tick(t, true);
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_brightness == 100,
+           "有活动时保持全亮");
+
+    t += PET_GUARD_IDLE_DIM_MS;
+    pet_guard_tick(t, true);
+    expect(pet_guard_level() == PET_GUARD_DIM && g_brightness == 30 &&
+               g_display_on,
+           "空闲 5min：降到 30% 且不熄屏");
+
+    t += PET_GUARD_IDLE_OFF_MS - PET_GUARD_IDLE_DIM_MS;
+    pet_guard_tick(t, true);
+    expect(pet_guard_level() == PET_GUARD_OFF && !g_display_on,
+           "空闲 30min：熄屏");
+
+    pet_guard_activity();
+    pet_guard_tick(t + 1, true);
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_display_on &&
+               g_brightness == 100,
+           "触摸或新状态唤醒：恢复全亮");
+
+    t += 1000;
+    pet_guard_tick(t, false);
+    expect(pet_guard_level() == PET_GUARD_ACTIVE, "断连瞬间不降亮");
+
+    t += PET_GUARD_LINK_DIM_MS;
+    pet_guard_tick(t, false);
+    expect(pet_guard_level() == PET_GUARD_DIM && g_brightness == 30,
+           "断连 30s：降到 30%");
+
+    t += PET_GUARD_LINK_OFF_MS - PET_GUARD_LINK_DIM_MS;
+    pet_guard_tick(t, false);
+    expect(pet_guard_level() == PET_GUARD_OFF && !g_display_on,
+           "断连 5min：熄屏");
+
+    pet_guard_tick(t + 1, true);
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_display_on,
+           "主机重连：恢复");
+
+    expect(pet_guard_on_seconds() > 0, "亮屏时长在累计");
+}
+
 int main(void)
 {
-    static uint8_t pet_frame[PET_UI_PET_W * PET_UI_PET_H * 2];
+    static uint8_t pet_frame[PET_UI_FRAME_W * PET_UI_FRAME_H * 2];
     uint32_t cps[CP_MAX];
     size_t cp_count;
     int base_line;
@@ -235,7 +412,12 @@ int main(void)
                            LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(display, flush_cb);
 
+    g_indev = lv_indev_create();
+    lv_indev_set_type(g_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(g_indev, indev_read);
+
     pet_ui_init();
+    pet_ui_set_touch_cb(on_touch);
 
     pet_font_init();
     base_line = (int)pet_font_get()->base_line;
@@ -261,6 +443,7 @@ int main(void)
     st.connected = true;
 
     printf("scenario: running\n");
+    st.action = PET_ACTION_RUNNING;
     fill_pet_frame(pet_frame, 0x3D9F);
     pet_ui_set_status(&st);
     pet_ui_show_frame(pet_frame);
@@ -268,6 +451,7 @@ int main(void)
     dump("01-running");
 
     printf("scenario: error\n");
+    st.action = PET_ACTION_FAILED;
     snprintf(st.label, sizeof(st.label), "%s", kLabels[1]);
     st.counts[0] = 1;
     st.counts[1] = 0;
@@ -283,6 +467,7 @@ int main(void)
     dump("02-error");
 
     printf("scenario: waiting\n");
+    st.action = PET_ACTION_WAITING;
     snprintf(st.label, sizeof(st.label), "%s", kLabels[2]);
     st.counts[0] = 0;
     st.counts[1] = 0;
@@ -306,6 +491,7 @@ int main(void)
 
     printf("scenario: dirty rects on idle update\n");
     log_rects = 1;
+    st.action = PET_ACTION_IDLE;
     st.connected = true;
     snprintf(st.label, sizeof(st.label), "%s", kLabels[3]);
     st.counts[0] = 0;
@@ -316,5 +502,24 @@ int main(void)
     render(10);
     log_rects = 0;
 
-    return 0;
+    printf("scenario: pixel shift\n");
+    st.action = PET_ACTION_RUNNING;
+    snprintf(st.label, sizeof(st.label), "%s", kLabels[0]);
+    st.counts[0] = 0;
+    st.counts[1] = 2;
+    st.counts[2] = 1;
+    st.counts[3] = 5;
+    pet_ui_set_status(&st);
+    pet_ui_show_frame(pet_frame);
+    pet_ui_set_offset(2, -2);
+    render(RENDER_TICKS);
+    dump("05-shift");
+    pet_ui_set_offset(0, 0);
+    render(RENDER_TICKS);
+
+    touch_checks();
+    guard_checks();
+
+    printf("failed checks: %d\n", g_fail);
+    return g_fail ? 1 : 0;
 }

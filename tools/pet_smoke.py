@@ -12,6 +12,8 @@
 
 用法：
     python tools/pet_smoke.py --port COM5 --atlas
+    python tools/make_atlas.py --pet-dir <主机桌宠目录>
+    python tools/pet_smoke.py --port COM5 --atlas-file tools/out/bamboo
 """
 
 import argparse
@@ -136,6 +138,23 @@ def upload(link, begin_obj, chunk_type, commit_type, blob):
     return bool(resp and resp.get("type") == "ready")
 
 
+def upload_atlas_file(link, prefix):
+    """下发 tools/make_atlas.py 转码出的真实图集（<prefix>.json + <prefix>.bin）"""
+    with open(prefix + ".json", encoding="utf-8") as f:
+        meta = json.load(f)
+    with open(prefix + ".bin", "rb") as f:
+        blob = f.read()
+    if len(blob) != meta["bytes"]:
+        raise SystemExit("图集文件大小 %d 与清单 %d 不符" % (len(blob), meta["bytes"]))
+
+    begin = {"v": PROTO, "type": "atlas.begin"}
+    begin.update({k: meta[k] for k in ("pet", "w", "h", "frames", "bytes",
+                                       "crc", "actions")})
+    print("下发图集 %s：%d 帧 / %d 字节" % (meta["pet"], meta["frames"],
+                                       len(blob)))
+    return upload(link, begin, "atlas.chunk", "atlas.commit", blob)
+
+
 def upload_atlas(link, pet):
     actions = [("idle", 4, (48, 160, 110)), ("running", 4, (60, 130, 240)),
                ("waiting", 4, (240, 170, 40)), ("failed", 4, (230, 70, 70))]
@@ -215,6 +234,7 @@ def main():
     ap.add_argument("--port", required=True, help="设备 COM 口，例如 COM5")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--atlas", action="store_true", help="下发合成图集")
+    ap.add_argument("--atlas-file", help="下发真实图集，填 make_atlas.py 的输出前缀")
     ap.add_argument("--pet", default="smoke")
     ap.add_argument("--interval", type=float, default=3.0)
     ap.add_argument("--rounds", type=int, default=0, help="发送多少轮状态后退出，0 为持续")
@@ -232,7 +252,10 @@ def main():
     base_line = ready.get("font", {}).get("base_line", 4)
     glyphs = GlyphServer()
 
-    if args.atlas:
+    if args.atlas_file:
+        if not upload_atlas_file(link, args.atlas_file):
+            raise SystemExit("图集下发失败")
+    elif args.atlas:
         if not upload_atlas(link, args.pet):
             raise SystemExit("图集下发失败")
 

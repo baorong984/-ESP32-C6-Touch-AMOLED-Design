@@ -27,12 +27,14 @@ add_executable(pet_sim
     main.c
     ${FW_COMPONENTS}/pet_ui/pet_ui.c
     ${FW_COMPONENTS}/pet_font/pet_font.c
-    ${FW_COMPONENTS}/pet_crc/pet_crc.c)
+    ${FW_COMPONENTS}/pet_crc/pet_crc.c
+    ${FW_COMPONENTS}/pet_guard/pet_guard.c)
 
 target_include_directories(pet_sim PRIVATE
     ${FW_COMPONENTS}/pet_ui/include
     ${FW_COMPONENTS}/pet_font/include
-    ${FW_COMPONENTS}/pet_crc/include)
+    ${FW_COMPONENTS}/pet_crc/include
+    ${FW_COMPONENTS}/pet_guard/include)
 
 target_link_libraries(pet_sim PRIVATE lvgl)
 

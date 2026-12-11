@@ -121,7 +121,7 @@
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
 | `err` | `{"v":1,"type":"err","reason":"badjson","detail":"..."}` | 协议错误，`reason` 取值见下 |
 | `pong` | `{"v":1,"type":"pong"}` | 响应 ping |
-| `log` | `{"v":1,"type":"log","level":"info","msg":"..."}` | 设备日志，便于主机侧排障 |
+| `log` | `{"v":1,"type":"log","level":"info","msg":"..."}` | 设备日志，便于主机侧排障。屏幕状态变化时固定发 `screen=active\|dim\|off on=<亮屏秒数>` |
 
 `err.reason` 取值：`badjson`、`badversion`、`badfield`、`toobig`、`noatlas`、`crc`、`flash`、`busy`。
 

@@ -1,7 +1,9 @@
 #include <esp_log.h>
 #include <esp_task_wdt.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <stdio.h>
 
 #include "display_bsp.h"
 #include "i2c_bsp.h"
@@ -10,6 +12,7 @@
 #include "pet_anim.h"
 #include "pet_atlas.h"
 #include "pet_font.h"
+#include "pet_guard.h"
 #include "pet_link.h"
 #include "pet_ui.h"
 #include "power_bsp.h"
@@ -27,11 +30,13 @@ static DisplayPort *user_display = nullptr;
 
 static pet_status_t s_status;
 static bool s_dirty;
+static volatile bool s_tap_pending;
 
 static void on_state(const pet_status_t *st)
 {
     s_status = *st;
     s_dirty = true;
+    pet_guard_activity();
 }
 
 static void on_frame(const uint8_t *rgb565)
@@ -65,6 +70,48 @@ static void ui_apply_font(void)
     Lvgl_unlock();
 }
 
+/* 触摸回调在 LVGL 任务里触发，不能在这里直接动动画（会重入 LVGL 锁） */
+static void on_touch(bool on_pet)
+{
+    pet_guard_activity();
+    if (on_pet) {
+        s_tap_pending = true;
+    }
+}
+
+static void guard_set_brightness(uint8_t percent)
+{
+    user_display->Set_Backlight(percent);
+}
+
+static void guard_set_display_on(bool on)
+{
+    esp_lcd_panel_disp_on_off(user_display->Get_PanelHandle(), on);
+}
+
+static void guard_set_offset(int dx, int dy)
+{
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_set_offset(dx, dy);
+        Lvgl_unlock();
+    }
+}
+
+static const pet_guard_ops_t kGuardOps = {
+    guard_set_brightness,
+    guard_set_display_on,
+    guard_set_offset,
+};
+
+static const char *guard_level_name(pet_guard_level_t level)
+{
+    switch (level) {
+    case PET_GUARD_DIM: return "dim";
+    case PET_GUARD_OFF: return "off";
+    default: return "active";
+    }
+}
+
 static void watchdog_setup(void)
 {
     esp_task_wdt_config_t cfg = {
@@ -93,8 +140,11 @@ extern "C" void app_main(void)
 
     if (Lvgl_lock(-1) == ESP_OK) {
         pet_ui_init();
+        pet_ui_set_touch_cb(on_touch);
         Lvgl_unlock();
     }
+
+    pet_guard_init(&kGuardOps);
 
     pet_font_init();
     ui_apply_font();
@@ -112,6 +162,7 @@ extern "C" void app_main(void)
     watchdog_setup();
 
     pet_action_t shown_action = PET_ACTION_IDLE;
+    pet_guard_level_t shown_level = PET_GUARD_ACTIVE;
     bool shown_connected = false;
     bool upload_cleared = false;
     uint32_t atlas_seq = pet_link_atlas_seq();
@@ -163,7 +214,27 @@ extern "C" void app_main(void)
             pet_anim_set_action(pet_action_name(action));
         }
 
+        if (s_tap_pending) {
+            s_tap_pending = false;
+            if (!pet_anim_play_once("jumping")) {
+                pet_anim_play_once("waving");
+            }
+        }
+
         pet_anim_tick();
+
+        pet_guard_tick(esp_timer_get_time() / 1000,
+                       pet_link_ms_since_state() <= DISCONNECT_MS);
+        if (pet_guard_level() != shown_level) {
+            char msg[64];
+
+            shown_level = pet_guard_level();
+            snprintf(msg, sizeof(msg), "screen=%s on=%us", guard_level_name(shown_level),
+                     (unsigned)pet_guard_on_seconds());
+            pet_link_log(msg);
+            ESP_LOGI(TAG, "%s", msg);
+        }
+
         esp_task_wdt_reset();
     }
 }

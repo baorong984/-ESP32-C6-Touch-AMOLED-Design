@@ -12,6 +12,10 @@ dependencies.lock
 sim/build/
 sim/out/
 
+# 主机转码出的图集（体积大且属于素材，不入库）
+tools/out/
+__pycache__/
+
 # 编辑器
 .vscode/
 .idea/

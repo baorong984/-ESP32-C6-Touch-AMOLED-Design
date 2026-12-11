@@ -5,9 +5,15 @@
 #include "pet_font.h"
 
 #define COL_COUNT 4
-#define BAR_TEXT_Y 14
-#define GRID_TITLE_Y (PET_UI_GRID_Y + 16)
-#define GRID_VALUE_Y (PET_UI_GRID_Y + 56)
+#define BAR_TEXT_Y 12
+#define GRID_TITLE_Y (PET_UI_GRID_Y + 10)
+#define GRID_VALUE_Y (PET_UI_GRID_Y + 38)
+#define CARD_COLOR 0x161616
+#define STAGE_COLOR 0x101010
+#define STAGE_X 8
+#define STAGE_Y 52
+#define STAGE_W (PET_UI_SCREEN_W - 16)
+#define STAGE_H 320
 
 #define COLOR_TEXT 0xE6E6E6
 #define COLOR_MUTED 0x8B8D98
@@ -21,6 +27,8 @@ static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作
 static const char *const kSvcPrefix = "服务";
 static const char *const kDisconnected = "未连接";
 
+static lv_obj_t *root;
+static lv_obj_t *state_bar;
 static lv_obj_t *bar_label;
 static lv_obj_t *svc_label;
 static lv_obj_t *svc_dot;
@@ -29,6 +37,39 @@ static lv_obj_t *col_title[COL_COUNT];
 static lv_obj_t *col_value[COL_COUNT];
 
 static lv_image_dsc_t frame_dsc;
+static pet_ui_touch_cb_t s_touch_cb;
+static int s_off_x;
+static int s_off_y;
+
+/* 桌宠区内的点击由屏幕统一处理：其余对象都不可点，命中测试落到屏幕上 */
+static void on_screen_pressed(lv_event_t *e)
+{
+    lv_indev_t *indev = lv_indev_active();
+    lv_point_t pt;
+
+    LV_UNUSED(e);
+    if (!s_touch_cb || !indev) {
+        return;
+    }
+
+    lv_indev_get_point(indev, &pt);
+    s_touch_cb(pt.x >= PET_UI_PET_X + s_off_x &&
+               pt.x < PET_UI_PET_X + PET_UI_PET_W + s_off_x &&
+               pt.y >= PET_UI_PET_Y + s_off_y &&
+               pt.y < PET_UI_PET_Y + PET_UI_PET_H + s_off_y);
+}
+
+static lv_obj_t *make_plain(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_clickable(obj, false);
+    lv_obj_set_scrollable(obj, false);
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    return obj;
+}
 
 static lv_color_t col_color(int i)
 {
@@ -36,6 +77,16 @@ static lv_color_t col_color(int i)
         COLOR_ERROR, COLOR_RUNNING, COLOR_WAITING, COLOR_DONE,
     };
     return lv_color_hex(hex[i]);
+}
+
+static lv_color_t action_color(pet_action_t action)
+{
+    switch (action) {
+    case PET_ACTION_FAILED: return lv_color_hex(COLOR_ERROR);
+    case PET_ACTION_RUNNING: return lv_color_hex(COLOR_RUNNING);
+    case PET_ACTION_WAITING: return lv_color_hex(COLOR_WAITING);
+    default: return lv_color_hex(COLOR_DONE);
+    }
 }
 
 static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, uint32_t hex)
@@ -48,51 +99,98 @@ static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, uint32_t hex)
     return label;
 }
 
+static lv_obj_t *make_card(lv_obj_t *parent, int index)
+{
+    lv_obj_t *card = make_plain(parent, index * PET_UI_COL_W + PET_UI_CARD_INSET,
+                                PET_UI_GRID_Y, PET_UI_COL_W - PET_UI_CARD_INSET * 2,
+                                PET_UI_GRID_H - 8);
+
+    lv_obj_set_style_radius(card, 12, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(card, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_PART_MAIN);
+    return card;
+}
+
 void pet_ui_init(void)
 {
     lv_obj_t *scr = lv_screen_active();
     lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
-    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scrollable(scr, false);
+    lv_obj_set_clickable(scr, true);
+    lv_obj_add_event_cb(scr, on_screen_pressed, LV_EVENT_PRESSED, NULL);
 
-    bar_label = make_label(scr, 16, BAR_TEXT_Y, 280, COLOR_TEXT);
+    /* 全部内容挂在 root 下，像素位移只需要移动 root */
+    root = make_plain(scr, 0, 0, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+
+    state_bar = make_plain(root, 16, BAR_TEXT_Y, 4, 24);
+    lv_obj_set_style_radius(state_bar, 2, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(state_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(state_bar, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
+
+    bar_label = make_label(root, 28, BAR_TEXT_Y, 268, COLOR_TEXT);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_label_set_text(bar_label, "--");
 
-    svc_label = make_label(scr, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
+    svc_label = make_label(root, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
     lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_label_set_text(svc_label, "--/--");
 
-    svc_dot = lv_obj_create(scr);
-    lv_obj_remove_style_all(svc_dot);
-    lv_obj_set_size(svc_dot, 10, 10);
-    lv_obj_set_pos(svc_dot, 446, BAR_TEXT_Y + 5);
+    svc_dot = make_plain(root, 446, BAR_TEXT_Y + 5, 10, 10);
     lv_obj_set_style_radius(svc_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(svc_dot, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
 
-    pet_img = lv_image_create(scr);
+    /* 桌宠底板：让顶栏 / 桌宠 / 计数三个区域边界清楚 */
+    lv_obj_t *stage = make_plain(root, STAGE_X, STAGE_Y, STAGE_W, STAGE_H);
+    lv_obj_set_style_radius(stage, 16, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(stage, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, LV_PART_MAIN);
+
+    pet_img = lv_image_create(root);
+    lv_obj_set_clickable(pet_img, false);
     lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
-    lv_obj_add_flag(pet_img, LV_OBJ_FLAG_HIDDEN);
+    /* 不要手动放大对象尺寸：LVGL 会把源图在对象内居中，导致缩放后整体偏移。
+       保持对象为源帧尺寸，由 scale 决定屏上显示尺寸。 */
+    lv_image_set_pivot(pet_img, 0, 0);
+    lv_image_set_scale(pet_img, PET_UI_PET_SCALE);
+    lv_obj_set_hidden(pet_img, true);
 
     frame_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
-    frame_dsc.header.w = PET_UI_PET_W;
-    frame_dsc.header.h = PET_UI_PET_H;
-    frame_dsc.data_size = (uint32_t)PET_UI_PET_W * PET_UI_PET_H * 2;
+    frame_dsc.header.w = PET_UI_FRAME_W;
+    frame_dsc.header.h = PET_UI_FRAME_H;
+    frame_dsc.data_size = (uint32_t)PET_UI_FRAME_W * PET_UI_FRAME_H * 2;
     frame_dsc.data = NULL;
 
     for (int i = 0; i < COL_COUNT; i++) {
-        col_title[i] = make_label(scr, i * PET_UI_COL_W, GRID_TITLE_Y,
-                                  PET_UI_COL_W, 0);
+        int x = i * PET_UI_COL_W + PET_UI_CARD_INSET;
+        int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2;
+
+        make_card(root, i);
+
+        col_title[i] = make_label(root, x, GRID_TITLE_Y, w, 0);
         lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
         lv_label_set_text(col_title[i], kTitles[i]);
 
-        col_value[i] = make_label(scr, i * PET_UI_COL_W, GRID_VALUE_Y,
-                                  PET_UI_COL_W, 0);
+        col_value[i] = make_label(root, x, GRID_VALUE_Y, w, 0);
         lv_obj_set_style_text_color(col_value[i], col_color(i), LV_PART_MAIN);
-        lv_obj_set_style_text_font(col_value[i], &lv_font_montserrat_32,
+        lv_obj_set_style_text_font(col_value[i], &lv_font_montserrat_48,
                                    LV_PART_MAIN);
         lv_label_set_text(col_value[i], "0");
     }
+}
+
+void pet_ui_set_touch_cb(pet_ui_touch_cb_t cb)
+{
+    s_touch_cb = cb;
+}
+
+void pet_ui_set_offset(int dx, int dy)
+{
+    s_off_x = dx;
+    s_off_y = dy;
+    lv_obj_set_pos(root, dx, dy);
+    /* 位移后旧位置已经不属于任何对象，必须整屏重绘，否则会留下残影 */
+    lv_obj_invalidate(lv_screen_active());
 }
 
 void pet_ui_set_font(const lv_font_t *font)
@@ -104,6 +202,15 @@ void pet_ui_set_font(const lv_font_t *font)
     lv_obj_set_style_text_font(svc_label, font, LV_PART_MAIN);
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_set_style_text_font(col_title[i], font, LV_PART_MAIN);
+    }
+}
+
+void pet_ui_invalidate_text(void)
+{
+    lv_obj_invalidate(bar_label);
+    lv_obj_invalidate(svc_label);
+    for (int i = 0; i < COL_COUNT; i++) {
+        lv_obj_invalidate(col_title[i]);
     }
 }
 
@@ -123,23 +230,14 @@ size_t pet_ui_fixed_codepoints(uint32_t *out, size_t max)
     return n;
 }
 
-void pet_ui_invalidate_text(void)
-{
-    lv_obj_invalidate(bar_label);
-    lv_obj_invalidate(svc_label);
-    for (int i = 0; i < COL_COUNT; i++) {
-        lv_obj_invalidate(col_title[i]);
-    }
-}
-
 void pet_ui_set_status(const pet_status_t *st)
 {
     char buf[32];
+    lv_color_t state_color;
 
     if (st->connected) {
+        state_color = action_color(st->action);
         lv_label_set_text(bar_label, st->label);
-        lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
-                                    LV_PART_MAIN);
         snprintf(buf, sizeof(buf), "%s %u/%u", kSvcPrefix, st->services_up,
                  st->services_total);
         lv_label_set_text(svc_label, buf);
@@ -148,13 +246,15 @@ void pet_ui_set_status(const pet_status_t *st)
                                                   : lv_color_hex(COLOR_ERROR),
                                   LV_PART_MAIN);
     } else {
+        state_color = lv_color_hex(COLOR_MUTED);
         lv_label_set_text(bar_label, kDisconnected);
-        lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_MUTED),
-                                    LV_PART_MAIN);
         lv_label_set_text(svc_label, "--/--");
         lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED),
                                   LV_PART_MAIN);
     }
+
+    lv_obj_set_style_text_color(bar_label, state_color, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(state_bar, state_color, LV_PART_MAIN);
 
     for (int i = 0; i < COL_COUNT; i++) {
         snprintf(buf, sizeof(buf), "%u", st->counts[i]);
@@ -166,12 +266,12 @@ void pet_ui_show_frame(const uint8_t *rgb565)
 {
     frame_dsc.data = rgb565;
     lv_image_set_src(pet_img, &frame_dsc);
-    lv_obj_clear_flag(pet_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(pet_img, false);
     lv_obj_invalidate(pet_img);
 }
 
 void pet_ui_clear_pet(void)
 {
-    lv_obj_add_flag(pet_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_hidden(pet_img, true);
     lv_obj_invalidate(pet_img);
 }

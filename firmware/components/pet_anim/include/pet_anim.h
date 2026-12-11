@@ -12,7 +12,13 @@ extern "C" {
 
 void pet_anim_init(pet_anim_frame_cb_t cb);
 bool pet_anim_ready(void);
+
+/* 状态决定的动作；一次性动作播放期间不会打断它 */
 void pet_anim_set_action(const char *name);
+
+/* 临时播完一次指定动作后回到状态动作；图集里没有该动作时返回 false */
+bool pet_anim_play_once(const char *name);
+
 void pet_anim_tick(void);
 
 #ifdef __cplusplus
