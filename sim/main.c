@@ -233,6 +233,24 @@ static void expect(bool ok, const char *what)
     }
 }
 
+/* 桌宠显示区里既不是黑也不是底板色的像素数：用来确认帧真的画出来了 */
+static int pet_pixels(void)
+{
+    int n = 0;
+
+    for (int y = PET_UI_PET_Y; y < PET_UI_PET_Y + PET_UI_PET_H; y++) {
+        for (int x = PET_UI_PET_X; x < PET_UI_PET_X + PET_UI_PET_W; x++) {
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            uint16_t v = (uint16_t)((framebuffer[i] << 8) | framebuffer[i + 1]);
+
+            if (v != 0x0000 && v != 0x1082) { /* 0x1082 = 底板 #101010 的 RGB565 */
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 static lv_indev_t *g_indev;
 static lv_point_t g_tap;
 static bool g_tap_down;
@@ -448,6 +466,7 @@ int main(void)
     pet_ui_set_status(&st);
     pet_ui_show_frame(pet_frame);
     render(RENDER_TICKS);
+    expect(pet_pixels() > 1000, "桌宠帧已绘制到显示区");
     dump("01-running");
 
     printf("scenario: error\n");
@@ -487,6 +506,7 @@ int main(void)
     pet_ui_set_status(&st);
     pet_ui_clear_pet();
     render(RENDER_TICKS);
+    expect(pet_pixels() == 0, "断连时桌宠区已清空");
     dump("04-disconnected");
 
     printf("scenario: dirty rects on idle update\n");
