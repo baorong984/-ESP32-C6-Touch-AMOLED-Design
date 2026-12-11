@@ -99,6 +99,26 @@ static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, uint32_t hex)
     return label;
 }
 
+/* 计数位数多了就降字号，5 位数在 48px 下会超出卡片宽度 */
+static const lv_font_t *value_font(const char *text, int width)
+{
+    static const lv_font_t *const fonts[] = {
+        &lv_font_montserrat_48,
+        &lv_font_montserrat_32,
+        &lv_font_montserrat_24,
+    };
+    lv_point_t size;
+
+    for (size_t i = 0; i < sizeof(fonts) / sizeof(fonts[0]); i++) {
+        lv_text_get_size(&size, text, fonts[i], 0, 0, LV_COORD_MAX,
+                         LV_TEXT_FLAG_NONE);
+        if (size.x <= width) {
+            return fonts[i];
+        }
+    }
+    return fonts[sizeof(fonts) / sizeof(fonts[0]) - 1];
+}
+
 static lv_obj_t *make_card(lv_obj_t *parent, int index)
 {
     lv_obj_t *card = make_plain(parent, index * PET_UI_COL_W + PET_UI_CARD_INSET,
@@ -129,10 +149,13 @@ void pet_ui_init(void)
 
     bar_label = make_label(root, 28, BAR_TEXT_Y, 268, COLOR_TEXT);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    /* 标签长度由主机决定，超宽时截断成省略号，绝不能折行压到桌宠底板上 */
+    lv_label_set_long_mode(bar_label, LV_LABEL_LONG_DOT);
     lv_label_set_text(bar_label, "--");
 
     svc_label = make_label(root, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
     lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_label_set_long_mode(svc_label, LV_LABEL_LONG_DOT);
     lv_label_set_text(svc_label, "--/--");
 
     svc_dot = make_plain(root, 446, BAR_TEXT_Y + 5, 10, 10);
@@ -200,6 +223,9 @@ void pet_ui_set_font(const lv_font_t *font)
     }
     lv_obj_set_style_text_font(bar_label, font, LV_PART_MAIN);
     lv_obj_set_style_text_font(svc_label, font, LV_PART_MAIN);
+    /* 省略号模式只有在高度放不下第二行时才生效，所以要把高度钉成一行 */
+    lv_obj_set_height(bar_label, font->line_height);
+    lv_obj_set_height(svc_label, font->line_height);
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_set_style_text_font(col_title[i], font, LV_PART_MAIN);
     }
@@ -258,6 +284,10 @@ void pet_ui_set_status(const pet_status_t *st)
 
     for (int i = 0; i < COL_COUNT; i++) {
         snprintf(buf, sizeof(buf), "%u", st->counts[i]);
+        lv_obj_set_style_text_font(col_value[i],
+                                   value_font(buf, PET_UI_COL_W -
+                                                      PET_UI_CARD_INSET * 2),
+                                   LV_PART_MAIN);
         lv_label_set_text(col_value[i], buf);
     }
 }

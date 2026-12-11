@@ -233,6 +233,31 @@ static void expect(bool ok, const char *what)
     }
 }
 
+/* 不该有内容的缝隙里出现的非黑像素数：文本换行或溢出时会在这里留下痕迹 */
+static int stray_pixels(void)
+{
+    int n = 0;
+
+    for (int y = 0; y < SCREEN_H; y++) {
+        for (int x = 0; x < SCREEN_W; x++) {
+            bool gap = (y >= 40 && y <= 51) ||   /* 顶栏与桌宠底板之间 */
+                       (y >= 472) ||             /* 计数卡片下方 */
+                       (y >= PET_UI_GRID_Y && y <= 471 &&
+                        (x < PET_UI_CARD_INSET ||
+                         x >= SCREEN_W - PET_UI_CARD_INSET ||
+                         (x % PET_UI_COL_W) >= PET_UI_COL_W - PET_UI_CARD_INSET));
+            if (!gap) {
+                continue;
+            }
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            if (framebuffer[i] || framebuffer[i + 1]) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 /* 桌宠显示区里既不是黑也不是底板色的像素数：用来确认帧真的画出来了 */
 static int pet_pixels(void)
 {
@@ -280,6 +305,66 @@ static void tap(int x, int y)
     g_tap.y = y;
     g_tap_down = true;
     render(20);
+}
+
+/* 边界输入：超长标签、4 位计数、缺字形。标签在协议层被截到 PET_UI_LABEL_MAX-1 字节 */
+static void boundary_checks(pet_status_t *st, const uint8_t *frame)
+{
+    static const char *const kLongAscii =
+        "Qoder - refactoring the whole renderer pipeline, waiting for review";
+    static const char *const kLongCjk =
+        "Qoder · 正在重构整个渲染管线并等待人工确认";
+    uint32_t cps[96];
+    uint32_t missing[PET_FONT_GLYPH_MAX];
+    lv_point_t size;
+    char num[16];
+    size_t n;
+
+    printf("scenario: boundary inputs\n");
+
+    st->connected = true;
+    st->action = PET_ACTION_RUNNING;
+    snprintf(st->label, sizeof(st->label), "%s", kLongAscii);
+    st->counts[0] = 1234;
+    st->counts[1] = 999;
+    st->counts[2] = 0;
+    st->counts[3] = 42;
+    st->services_up = 0;
+    st->services_total = 0;
+    st->services_ok = false;
+    pet_ui_set_status(st);
+    pet_ui_show_frame(frame);
+    render(RENDER_TICKS);
+
+    lv_text_get_size(&size, st->label, pet_font_get(), 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_NONE);
+    printf("  标签宽 %d / 顶栏可用 268\n", (int)size.x);
+    snprintf(num, sizeof(num), "%u", st->counts[0]);
+    lv_text_get_size(&size, num, &lv_font_montserrat_48, 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_NONE);
+    printf("  计数 '%s' 宽 %d / 卡片可用 %d\n", num, (int)size.x,
+           PET_UI_COL_W - PET_UI_CARD_INSET * 2);
+
+    expect(stray_pixels() == 0, "超长标签 + 4 位计数：没有换行或溢出");
+    dump("06-boundary");
+
+    st->counts[0] = 65535;
+    st->counts[1] = 65535;
+    st->services_up = 255;
+    st->services_total = 255;
+    pet_ui_set_status(st);
+    render(RENDER_TICKS);
+    expect(stray_pixels() == 0, "5 位计数 + 服务 255/255：没有换行或溢出");
+
+    snprintf(st->label, sizeof(st->label), "%s", kLongCjk);
+    pet_ui_set_status(st);
+    render(RENDER_TICKS);
+    n = pet_font_utf8_decode(st->label, cps, 96);
+    printf("  缺字形 %u 个\n",
+           (unsigned)pet_font_collect_missing(cps, n, missing,
+                                              PET_FONT_GLYPH_MAX));
+    expect(pet_font_collect_missing(cps, n, missing, PET_FONT_GLYPH_MAX) > 0,
+           "未缓存的中文码点会被收集并向主机请求");
 }
 
 static void touch_checks(void)
@@ -537,6 +622,7 @@ int main(void)
     pet_ui_set_offset(0, 0);
     render(RENDER_TICKS);
 
+    boundary_checks(&st, pet_frame);
     touch_checks();
     guard_checks();
 
