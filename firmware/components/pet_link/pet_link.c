@@ -1,0 +1,645 @@
+#include "pet_link.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "pet_atlas.h"
+#include "pet_crc.h"
+#include "pet_font.h"
+
+static const char *TAG = "pet_link";
+
+#define RX_RING_SIZE 8192
+#define TX_RING_SIZE 1024
+#define LINE_MAX 512
+#define READ_CHUNK 256
+#define SEND_TIMEOUT_MS 50
+#define CHUNK_TIMEOUT_US 2000000
+#define ATLAS_W 192
+#define ATLAS_H 208
+#define CP_SCAN_MAX 96
+#define REQ_MAX PET_FONT_GLYPH_MAX
+
+typedef enum {
+    CHUNK_NONE = 0,
+    CHUNK_ATLAS,
+    CHUNK_GLYPHS,
+} chunk_target_t;
+
+static pet_link_state_cb_t s_on_state;
+static pet_action_t s_action = PET_ACTION_IDLE;
+static int64_t s_last_state_us;
+static uint32_t s_state_seq;
+static uint32_t s_atlas_seq;
+static uint32_t s_glyph_seq;
+static size_t s_glyph_bytes;
+
+static char s_line[LINE_MAX];
+static size_t s_line_len;
+static bool s_line_overflow;
+static uint8_t s_rx[READ_CHUNK];
+
+static struct {
+    bool active;
+    bool expect_nl;
+    chunk_target_t target;
+    size_t len;
+    size_t pos;
+    size_t offset;
+    size_t total;
+    uint32_t seq;
+    uint32_t crc;
+    int64_t last_us;
+    uint8_t buf[PET_CHUNK_MAX];
+} s_chunk;
+
+static void copy_str(char *dst, size_t dst_size, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= dst_size) {
+        n = dst_size - 1;
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static uint16_t json_u16(const cJSON *obj, const char *key)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0) {
+        return 0;
+    }
+    return item->valuedouble > 0xFFFF ? 0xFFFF : (uint16_t)item->valuedouble;
+}
+
+static uint32_t json_u32(const cJSON *obj, const char *key)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsNumber(item) || item->valuedouble < 0) {
+        return 0;
+    }
+    return (uint32_t)item->valuedouble;
+}
+
+static int32_t json_i32(const cJSON *obj, const char *key)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(item) ? (int32_t)item->valuedouble : 0;
+}
+
+static bool json_is_true(const cJSON *obj, const char *key)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsTrue(item);
+}
+
+const char *pet_action_name(pet_action_t action)
+{
+    switch (action) {
+    case PET_ACTION_RUNNING: return "running";
+    case PET_ACTION_WAITING: return "waiting";
+    case PET_ACTION_FAILED: return "failed";
+    default: return "idle";
+    }
+}
+
+static bool action_from_name(const char *name, pet_action_t *out)
+{
+    if (strcmp(name, "idle") == 0) {
+        *out = PET_ACTION_IDLE;
+    } else if (strcmp(name, "running") == 0) {
+        *out = PET_ACTION_RUNNING;
+    } else if (strcmp(name, "waiting") == 0) {
+        *out = PET_ACTION_WAITING;
+    } else if (strcmp(name, "failed") == 0) {
+        *out = PET_ACTION_FAILED;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+static pet_action_t derive_action(const pet_status_t *st)
+{
+    if (st->counts[0] > 0) {
+        return PET_ACTION_FAILED;
+    }
+    if (st->counts[1] > 0) {
+        return PET_ACTION_RUNNING;
+    }
+    if (st->counts[2] > 0) {
+        return PET_ACTION_WAITING;
+    }
+    return PET_ACTION_IDLE;
+}
+
+bool pet_link_send(const char *json_line)
+{
+    size_t len = strlen(json_line);
+    int written = usb_serial_jtag_write_bytes(json_line, len,
+                                              pdMS_TO_TICKS(SEND_TIMEOUT_MS));
+    if (written != (int)len) {
+        return false;
+    }
+    usb_serial_jtag_write_bytes("\n", 1, pdMS_TO_TICKS(SEND_TIMEOUT_MS));
+    return true;
+}
+
+static void send_err(const char *reason)
+{
+    char buf[96];
+    snprintf(buf, sizeof(buf), "{\"v\":%d,\"type\":\"err\",\"reason\":\"%s\"}",
+             PET_PROTO_VERSION, reason);
+    pet_link_send(buf);
+}
+
+static void send_ack(uint32_t seq)
+{
+    char buf[64];
+    snprintf(buf, sizeof(buf), "{\"v\":%d,\"type\":\"ack\",\"seq\":%u}",
+             PET_PROTO_VERSION, (unsigned)seq);
+    pet_link_send(buf);
+}
+
+static void send_nack(uint32_t seq, const char *reason, uint32_t expected,
+                      uint32_t got)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+             "{\"v\":%d,\"type\":\"nack\",\"seq\":%u,\"reason\":\"%s\","
+             "\"expected\":%u,\"got\":%u}",
+             PET_PROTO_VERSION, (unsigned)seq, reason, (unsigned)expected,
+             (unsigned)got);
+    pet_link_send(buf);
+}
+
+static void send_ready(void)
+{
+    const pet_atlas_manifest_t *m = pet_atlas_manifest();
+    const lv_font_t *font = pet_font_get();
+    char buf[256];
+
+    snprintf(buf, sizeof(buf),
+             "{\"v\":%d,\"type\":\"ready\",\"fw\":\"0.1.0\",\"proto\":%d,"
+             "\"pet\":\"%s\",\"atlas_crc\":%u,"
+             "\"font\":{\"size\":%d,\"line_height\":%d,\"base_line\":%d}}",
+             PET_PROTO_VERSION, PET_PROTO_VERSION, m ? m->pet : "",
+             m ? (unsigned)m->crc : 0u, PET_FONT_SIZE_MAX,
+             (int)font->line_height, (int)font->base_line);
+    pet_link_send(buf);
+}
+
+static size_t collect_cjk(const char *text, uint32_t *out, size_t max)
+{
+    uint32_t tmp[CP_SCAN_MAX];
+    size_t n = pet_font_utf8_decode(text, tmp, CP_SCAN_MAX);
+    size_t k = 0;
+
+    for (size_t i = 0; i < n && k < max; i++) {
+        if (tmp[i] >= 0x80) {
+            out[k++] = tmp[i];
+        }
+    }
+    return k;
+}
+
+static void send_glyph_req(const uint32_t *cps, size_t n)
+{
+    char buf[512];
+    int pos = snprintf(buf, sizeof(buf),
+                       "{\"v\":%d,\"type\":\"glyph.req\",\"chars\":[",
+                       PET_PROTO_VERSION);
+
+    for (size_t i = 0; i < n && pos < (int)sizeof(buf) - 16; i++) {
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "%s%u", i ? "," : "",
+                        (unsigned)cps[i]);
+    }
+    snprintf(buf + pos, sizeof(buf) - pos, "]}");
+    pet_link_send(buf);
+}
+
+/* 标签与固定文案里出现、但缓存里没有的汉字，向主机要字形 */
+static void request_missing_glyphs(const char *label)
+{
+    uint32_t cps[CP_SCAN_MAX];
+    uint32_t missing[REQ_MAX];
+    size_t n = 0;
+    size_t m;
+
+    if (label) {
+        n = collect_cjk(label, cps, CP_SCAN_MAX);
+    }
+    if (n < CP_SCAN_MAX) {
+        uint32_t fixed[CP_SCAN_MAX];
+        size_t f = pet_ui_fixed_codepoints(fixed, CP_SCAN_MAX);
+        for (size_t i = 0; i < f && n < CP_SCAN_MAX; i++) {
+            if (fixed[i] >= 0x80) {
+                cps[n++] = fixed[i];
+            }
+        }
+    }
+
+    m = pet_font_collect_missing(cps, n, missing, REQ_MAX);
+    if (m > 0) {
+        ESP_LOGI(TAG, "requesting %u glyphs", (unsigned)m);
+        send_glyph_req(missing, m);
+    }
+}
+
+static void handle_state(const cJSON *root)
+{
+    pet_status_t st = {0};
+    st.connected = true;
+
+    const cJSON *label = cJSON_GetObjectItemCaseSensitive(root, "label");
+    if (cJSON_IsString(label) && label->valuestring) {
+        copy_str(st.label, sizeof(st.label), label->valuestring);
+    } else {
+        copy_str(st.label, sizeof(st.label), "-");
+    }
+
+    const cJSON *counts = cJSON_GetObjectItemCaseSensitive(root, "counts");
+    if (cJSON_IsObject(counts)) {
+        st.counts[0] = json_u16(counts, "error");
+        st.counts[1] = json_u16(counts, "running");
+        st.counts[2] = json_u16(counts, "waiting");
+        st.counts[3] = json_u16(counts, "done");
+    }
+
+    const cJSON *services = cJSON_GetObjectItemCaseSensitive(root, "services");
+    if (cJSON_IsObject(services)) {
+        st.services_up = (uint8_t)json_u16(services, "up");
+        st.services_total = (uint8_t)json_u16(services, "total");
+        st.services_ok = json_is_true(services, "ok");
+    }
+
+    pet_action_t action;
+    const cJSON *action_item = cJSON_GetObjectItemCaseSensitive(root, "action");
+    if (cJSON_IsString(action_item) && action_item->valuestring &&
+        action_from_name(action_item->valuestring, &action)) {
+        s_action = action;
+    } else {
+        if (cJSON_IsString(action_item) && action_item->valuestring) {
+            ESP_LOGW(TAG, "unknown action '%s', deriving from counts",
+                     action_item->valuestring);
+        }
+        s_action = derive_action(&st);
+    }
+
+    s_last_state_us = esp_timer_get_time();
+    s_state_seq++;
+
+    if (s_on_state) {
+        s_on_state(&st);
+    }
+    request_missing_glyphs(st.label);
+}
+
+static void handle_atlas_begin(const cJSON *root)
+{
+    pet_atlas_manifest_t m = {0};
+    m.magic = PET_ATLAS_MAGIC;
+    m.version = PET_ATLAS_VERSION;
+    m.w = json_u16(root, "w");
+    m.h = json_u16(root, "h");
+    m.frames = json_u16(root, "frames");
+
+    const cJSON *pet = cJSON_GetObjectItemCaseSensitive(root, "pet");
+    if (cJSON_IsString(pet) && pet->valuestring) {
+        copy_str(m.pet, sizeof(m.pet), pet->valuestring);
+    }
+
+    if (m.w != ATLAS_W || m.h != ATLAS_H) {
+        send_err("badfield");
+        return;
+    }
+
+    uint32_t bytes = json_u32(root, "bytes");
+    if (bytes != (uint32_t)m.frames * m.w * m.h * 2) {
+        send_err("badfield");
+        return;
+    }
+
+    const cJSON *actions = cJSON_GetObjectItemCaseSensitive(root, "actions");
+    if (!cJSON_IsArray(actions)) {
+        send_err("badfield");
+        return;
+    }
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, actions) {
+        const cJSON *name;
+        pet_atlas_action_t *action;
+
+        if (m.action_count >= PET_ATLAS_MAX_ACTIONS) {
+            break;
+        }
+        name = cJSON_GetObjectItemCaseSensitive(item, "name");
+        if (!cJSON_IsString(name) || !name->valuestring) {
+            continue;
+        }
+        action = &m.actions[m.action_count++];
+        copy_str(action->name, sizeof(action->name), name->valuestring);
+        action->first = json_u16(item, "first");
+        action->count = json_u16(item, "count");
+        action->fps = json_u16(item, "fps");
+    }
+
+    if (pet_atlas_begin(&m) != ESP_OK) {
+        send_err("badfield");
+        return;
+    }
+    ESP_LOGI(TAG, "atlas begin: pet=%s frames=%u actions=%u", m.pet, m.frames,
+             m.action_count);
+    send_ack(0);
+}
+
+static void handle_glyph_begin(const cJSON *root)
+{
+    uint16_t size = json_u16(root, "size");
+    uint16_t count = json_u16(root, "count");
+    uint32_t bytes = json_u32(root, "bytes");
+    const cJSON *glyphs = cJSON_GetObjectItemCaseSensitive(root, "glyphs");
+
+    if (!cJSON_IsArray(glyphs) || !pet_font_begin(size, count, bytes)) {
+        send_err("badfield");
+        return;
+    }
+
+    const cJSON *item;
+    cJSON_ArrayForEach(item, glyphs) {
+        if (!pet_font_add_glyph(json_u32(item, "cp"), json_u16(item, "adv"),
+                                json_u16(item, "w"), json_u16(item, "h"),
+                                (int16_t)json_i32(item, "ofs_x"),
+                                (int16_t)json_i32(item, "ofs_y"),
+                                json_u32(item, "offset"))) {
+            send_err("badfield");
+            return;
+        }
+    }
+
+    s_glyph_bytes = bytes;
+    ESP_LOGI(TAG, "glyph begin: size=%u count=%u bytes=%u", size, count,
+             (unsigned)bytes);
+    send_ack(0);
+}
+
+static bool start_chunk(const cJSON *root, chunk_target_t target, size_t total)
+{
+    uint32_t len = json_u32(root, "len");
+    uint32_t offset = json_u32(root, "offset");
+    bool aligned = (offset % PET_CHUNK_MAX) == 0;
+    bool covers_sector = (len == PET_CHUNK_MAX) || (offset + len == total);
+
+    if (len == 0 || len > PET_CHUNK_MAX) {
+        send_err("toobig");
+        return false;
+    }
+    /* 每块必须从扇区边界开始并覆盖整扇区，只有末块允许不足 4096 */
+    if (!aligned || !covers_sector || offset + len > total) {
+        send_err("badfield");
+        return false;
+    }
+
+    s_chunk.target = target;
+    s_chunk.len = len;
+    s_chunk.pos = 0;
+    s_chunk.offset = offset;
+    s_chunk.total = total;
+    s_chunk.seq = json_u32(root, "seq");
+    s_chunk.crc = json_u32(root, "crc");
+    s_chunk.last_us = esp_timer_get_time();
+    s_chunk.active = true;
+    return true;
+}
+
+static void handle_atlas_chunk(const cJSON *root)
+{
+    if (!pet_atlas_uploading()) {
+        send_err("noatlas");
+        return;
+    }
+    start_chunk(root, CHUNK_ATLAS, pet_atlas_total_bytes());
+}
+
+static void handle_glyph_chunk(const cJSON *root)
+{
+    if (s_glyph_bytes == 0) {
+        send_err("noatlas");
+        return;
+    }
+    start_chunk(root, CHUNK_GLYPHS, s_glyph_bytes);
+}
+
+static void handle_atlas_commit(const cJSON *root)
+{
+    esp_err_t err = pet_atlas_commit(json_u32(root, "crc"));
+
+    if (err != ESP_OK) {
+        send_err(err == ESP_ERR_INVALID_CRC ? "crc" : "flash");
+        return;
+    }
+    s_atlas_seq++;
+    send_ready();
+}
+
+static void handle_glyph_commit(const cJSON *root)
+{
+    if (!pet_font_commit(json_u32(root, "crc"))) {
+        send_err("crc");
+        return;
+    }
+    s_glyph_seq++;
+    send_ready();
+}
+
+static void finish_chunk(void)
+{
+    uint32_t calc = pet_crc32(0, s_chunk.buf, s_chunk.len);
+    bool ok;
+
+    s_chunk.active = false;
+    s_chunk.expect_nl = true;
+
+    if (calc != s_chunk.crc) {
+        send_nack(s_chunk.seq, "crc", s_chunk.crc, calc);
+        return;
+    }
+
+    if (s_chunk.target == CHUNK_ATLAS) {
+        ok = pet_atlas_write(s_chunk.offset, s_chunk.buf, s_chunk.len) == ESP_OK;
+    } else {
+        ok = pet_font_write(s_chunk.offset, s_chunk.buf, s_chunk.len);
+    }
+
+    if (!ok) {
+        ESP_LOGE(TAG, "write failed at %u", (unsigned)s_chunk.offset);
+        send_nack(s_chunk.seq, "flash", 0, 0);
+        return;
+    }
+    send_ack(s_chunk.seq);
+}
+
+static void handle_line(void)
+{
+    cJSON *root;
+    const cJSON *version;
+    const cJSON *type;
+    const char *type_str;
+
+    if (s_line_overflow) {
+        send_err("toobig");
+        return;
+    }
+    if (s_line_len == 0) {
+        return;
+    }
+    s_line[s_line_len] = '\0';
+
+    root = cJSON_Parse(s_line);
+    if (!root) {
+        send_err("badjson");
+        return;
+    }
+
+    version = cJSON_GetObjectItemCaseSensitive(root, "v");
+    if (!cJSON_IsNumber(version) || version->valuedouble != PET_PROTO_VERSION) {
+        send_err("badversion");
+        cJSON_Delete(root);
+        return;
+    }
+
+    type = cJSON_GetObjectItemCaseSensitive(root, "type");
+    type_str = cJSON_IsString(type) ? type->valuestring : NULL;
+
+    if (type_str && strcmp(type_str, "state") == 0) {
+        handle_state(root);
+    } else if (type_str && strcmp(type_str, "atlas.begin") == 0) {
+        handle_atlas_begin(root);
+    } else if (type_str && strcmp(type_str, "atlas.chunk") == 0) {
+        handle_atlas_chunk(root);
+    } else if (type_str && strcmp(type_str, "atlas.commit") == 0) {
+        handle_atlas_commit(root);
+    } else if (type_str && strcmp(type_str, "glyph.begin") == 0) {
+        handle_glyph_begin(root);
+    } else if (type_str && strcmp(type_str, "glyph.chunk") == 0) {
+        handle_glyph_chunk(root);
+    } else if (type_str && strcmp(type_str, "glyph.commit") == 0) {
+        handle_glyph_commit(root);
+    } else if (type_str && strcmp(type_str, "ping") == 0) {
+        pet_link_send("{\"v\":1,\"type\":\"pong\"}");
+    } else if (type_str && strcmp(type_str, "hello") == 0) {
+        send_ready();
+    } else {
+        ESP_LOGI(TAG, "ignored message type '%s'", type_str ? type_str : "?");
+    }
+
+    cJSON_Delete(root);
+}
+
+static void feed(uint8_t c)
+{
+    if (s_chunk.active) {
+        s_chunk.buf[s_chunk.pos++] = c;
+        s_chunk.last_us = esp_timer_get_time();
+        if (s_chunk.pos == s_chunk.len) {
+            finish_chunk();
+        }
+        return;
+    }
+
+    if (s_chunk.expect_nl) {
+        s_chunk.expect_nl = false;
+        if (c == '\n') {
+            return;
+        }
+    }
+
+    if (c == '\n') {
+        handle_line();
+        s_line_len = 0;
+        s_line_overflow = false;
+        return;
+    }
+    if (c == '\r') {
+        return;
+    }
+    if (s_line_len + 1 >= LINE_MAX) {
+        s_line_overflow = true;
+        return;
+    }
+    s_line[s_line_len++] = (char)c;
+}
+
+void pet_link_init(pet_link_state_cb_t on_state)
+{
+    usb_serial_jtag_driver_config_t cfg = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+
+    s_on_state = on_state;
+    cfg.rx_buffer_size = RX_RING_SIZE;
+    cfg.tx_buffer_size = TX_RING_SIZE;
+    ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
+    usb_serial_jtag_vfs_use_driver();
+
+    s_line_len = 0;
+    s_line_overflow = false;
+    s_chunk.active = false;
+    s_chunk.expect_nl = false;
+    s_chunk.target = CHUNK_NONE;
+    s_glyph_bytes = 0;
+    s_last_state_us = esp_timer_get_time();
+
+    send_ready();
+    request_missing_glyphs(NULL);
+}
+
+void pet_link_poll(uint32_t timeout_ms)
+{
+    int n;
+
+    if (s_chunk.active &&
+        esp_timer_get_time() - s_chunk.last_us > CHUNK_TIMEOUT_US) {
+        ESP_LOGW(TAG, "chunk %u timed out", (unsigned)s_chunk.seq);
+        s_chunk.active = false;
+        s_chunk.expect_nl = false;
+        send_nack(s_chunk.seq, "timeout", (uint32_t)s_chunk.len,
+                  (uint32_t)s_chunk.pos);
+    }
+
+    n = usb_serial_jtag_read_bytes(s_rx, sizeof(s_rx),
+                                   pdMS_TO_TICKS(timeout_ms));
+    for (int i = 0; i < n; i++) {
+        feed(s_rx[i]);
+    }
+}
+
+pet_action_t pet_link_action(void)
+{
+    return s_action;
+}
+
+int64_t pet_link_ms_since_state(void)
+{
+    return (esp_timer_get_time() - s_last_state_us) / 1000;
+}
+
+uint32_t pet_link_state_seq(void)
+{
+    return s_state_seq;
+}
+
+uint32_t pet_link_atlas_seq(void)
+{
+    return s_atlas_seq;
+}
+
+uint32_t pet_link_glyph_seq(void)
+{
+    return s_glyph_seq;
+}

@@ -1,0 +1,17 @@
+# 官方示例参考（494MB，只读，不入库）
+vendor/
+
+# ESP-IDF 构建产物
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+# 模拟器产物
+sim/build/
+sim/out/
+
+# 编辑器
+.vscode/
+.idea/

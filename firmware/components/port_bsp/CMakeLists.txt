@@ -1,0 +1,14 @@
+idf_component_register(
+    SRCS
+    "i2c_bsp.cpp"
+    "display_bsp.cpp"
+    REQUIRES
+    driver
+    esp_lcd
+    espressif__esp_lcd_sh8601
+    waveshare__esp_lcd_touch_cst9217
+    PRIV_REQUIRES
+    pmicpower
+    esp_timer
+    INCLUDE_DIRS
+    "./")

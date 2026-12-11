@@ -1,0 +1,12 @@
+idf_component_register(
+    SRCS
+    "lvgl_bsp.cpp"
+    REQUIRES
+    port_bsp
+    lvgl__lvgl
+    PRIV_REQUIRES
+    espressif__esp_lvgl_adapter
+    esp_timer
+    main
+    INCLUDE_DIRS
+    "./")

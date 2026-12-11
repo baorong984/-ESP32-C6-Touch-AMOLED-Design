@@ -1,0 +1,168 @@
+# 原型：屏幕布局与预览方案
+
+版本：v0.1（2026-12-11）　已裁决：三段式布局 + 分区整块重绘
+
+## 1. 屏幕分区（480×480）
+
+所有区域坐标取**偶数**——CO5300 要求写入区域按 2 像素对齐（官方例程用 rounder 回调实现）。
+
+```
+480×480
++--------------------------------------------+
+| Qoder · 进行中              服务 3/3 ●     |  顶栏   y 0–47
++--------------------------------------------+
+|                                            |
+|              [ 桌宠 192×208 ]              |  桌宠区 y 56–263
+|                                            |
++--------------------------------------------+
+|  异常 0 | 进行中 2 | 待操作 1 | 已结束 5   |  计数区 y 280–479
++--------------------------------------------+
+```
+
+| 区域 | x | y | w | h | 刷新时机 |
+|---|---|---|---|---|---|
+| 顶栏 | 0 | 0 | 480 | 48 | `state` 帧内容变化时整块重绘 |
+| 桌宠区 | 144 | 56 | 192 | 208 | 动画每帧整块推送 |
+| 计数区 | 0 | 280 | 480 | 200 | `state` 帧内容变化时整块重绘 |
+| 背景 | — | — | — | — | 纯黑，其余区域不绘制 |
+
+桌宠区居中：`(480-192)/2 = 144`，`y=56` 距顶栏 8px、距计数区 16px。
+
+## 2. 计数区四列
+
+每列宽 120px：`x = 0 / 120 / 240 / 360`。
+
+| 列 | 标题 | 计数来源 | 颜色 |
+|---|---|---|---|
+| 1 | 异常 | `counts.error` | 红 |
+| 2 | 进行中 | `counts.running` | 绿 |
+| 3 | 待操作 | `counts.waiting` | 黄 |
+| 4 | 已结束 | `counts.done` | 灰 |
+
+标题在小字行（`y=296`），数字在大字行（`y=336` 起）。
+
+## 3. 状态 → 动作
+
+| 主机四态 | 桌宠动作 | 触发条件 |
+|---|---|---|
+| error | `failed` | `counts.error > 0`（优先级最高） |
+| running | `running` | `counts.running > 0` |
+| waiting | `waiting` | `counts.waiting > 0` |
+| 其余 | `idle` | 以上都不成立 |
+
+动作切换时先清空桌宠区再绘制新动作首帧，避免残影。
+
+## 4. 防烧屏叠加层
+
+在上述静态布局之上叠加，详见 PRD §3 与 PROTOCOL §6：
+
+| 措施 | 触发 | 表现 |
+|---|---|---|
+| 像素位移 | 每 60s | 整个界面平移 1–2px，25 个位置循环；位移时做一次全屏重绘 |
+| 空闲降亮 | 5min 无状态变化 | 亮度降到 30% |
+| 空闲熄屏 | 30min 无状态变化 | Display Off，触摸/按键/新状态唤醒 |
+| 断连降亮 | 30s 无有效 `state` | 显示"未连接"，亮度 30% |
+| 断连熄屏 | 5min 无有效 `state` | Display Off |
+
+## 5. 预览方案：桌面无头渲染器
+
+LVGL 是纯软件 UI 库，UI 代码与硬件无关。同一份 UI 代码可以在 Windows 上编译，
+把 480×480 画面渲染到内存缓冲后导出 PNG——**不用接板子、不用装 SDL**。
+
+```
+firmware/
+├── components/
+│   ├── port_bsp/    官方：CO5300 面板、I2C、触摸
+│   ├── pmicpower/   官方：AXP2101 电源
+│   ├── app_bsp/     官方：LVGL 适配（esp_lvgl_adapter）
+│   ├── pet_ui/      本仓库：布局与文本（纯 LVGL，不含硬件头文件）
+│   └── pet_link/    本仓库：协议解析、图集存储、动画调度
+└── main/
+sim/
+├── CMakeLists.txt 桌面构建
+├── main.cpp       无头渲染：LVGL → 480×480 内存缓冲 → PNG
+├── lv_conf.h      LVGL 桌面配置
+└── scenarios/     场景脚本：状态序列、动作切换
+```
+
+### 能验证
+
+- 布局与坐标、字体与字形、文本截断
+- 四态切换与动作帧序
+- 脏区范围（可打印每次刷新的矩形）
+- 像素位移后的画面
+
+### 不能验证（必须真机）
+
+- CO5300 刷屏时序与 QSPI 吞吐
+- USB CDC 协议收发与 CRC/ACK 流程
+- Flash 分区读写与图集落盘
+- 内存占用（PC 内存充裕，掩盖 SRAM 压力）
+- 触摸坐标与镜像/旋转校正
+
+### 约束
+
+- `sim/out/` 下的预览图不入库（本仓库零素材）。
+- 模拟器使用的桌宠帧由脚本临时生成占位图，不读取主机仓库素材。
+
+## 6. 运行预览器
+
+依赖：CMake、Ninja、MinGW-w64 gcc（均已装在 `D:\Project\0-tools`），LVGL 源码取自固件工程
+`firmware/managed_components/lvgl__lvgl`（`idf.py build` 时由组件管理器拉取）。
+
+**Git Bash**
+
+```bash
+cd /d/Project/ESP32-C6-Touch-AMOLED-Design/sim
+/d/Project/0-tools/tools/tools/cmake/3.30.2/bin/cmake.exe -G Ninja \
+  -DCMAKE_MAKE_PROGRAM=D:/Project/0-tools/tools/tools/ninja/1.12.1/ninja.exe \
+  -DCMAKE_C_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/gcc.exe \
+  -DCMAKE_CXX_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/g++.exe \
+  -B build -S .
+/d/Project/0-tools/tools/tools/cmake/3.30.2/bin/cmake.exe --build build
+cd build && ./pet_sim.exe
+```
+
+**PowerShell**
+
+```powershell
+Set-Location D:\Project\ESP32-C6-Touch-AMOLED-Design\sim
+& D:\Project\0-tools\tools\tools\cmake\3.30.2\bin\cmake.exe -G Ninja `
+  -DCMAKE_MAKE_PROGRAM=D:/Project/0-tools/tools/tools/ninja/1.12.1/ninja.exe `
+  -DCMAKE_C_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/gcc.exe `
+  -DCMAKE_CXX_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/g++.exe `
+  -B build -S .
+& D:\Project\0-tools\tools\tools\cmake\3.30.2\bin\cmake.exe --build build
+Set-Location build; .\pet_sim.exe
+```
+
+**CMD**
+
+```cmd
+cd /d D:\Project\ESP32-C6-Touch-AMOLED-Design\sim
+D:\Project\0-tools\tools\tools\cmake\3.30.2\bin\cmake.exe -G Ninja -DCMAKE_MAKE_PROGRAM=D:/Project/0-tools/tools/tools/ninja/1.12.1/ninja.exe -DCMAKE_C_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/gcc.exe -DCMAKE_CXX_COMPILER=D:/Project/0-tools/mingw64/mingw64/bin/g++.exe -B build -S .
+D:\Project\0-tools\tools\tools\cmake\3.30.2\bin\cmake.exe --build build
+cd build && pet_sim.exe
+```
+
+输出：`out/01-running.png`、`out/02-error.png`、`out/03-waiting.png`、`out/04-disconnected.png`，
+并在终端打印每次刷新的脏矩形。
+
+### 预览真实中文
+
+首次运行会用占位方块字形出图，并写出 `out/glyph_request.json`（预览需要的码点与字体基线）。
+再用系统字体把它渲染成 `glyphs.bin`，第二次运行就是真实中文：
+
+```bash
+cd /d/Project/ESP32-C6-Touch-AMOLED-Design/sim/build
+./pet_sim.exe                      # 占位字形 + 生成 out/glyph_request.json
+python ../../tools/gen_glyphs.py   # 渲染 glyphs.bin（微软雅黑）
+./pet_sim.exe                      # 真实中文
+```
+
+`gen_glyphs.py` 产出的字形位图与主机下发给设备的完全一致（A8、同一基线处理），
+所以预览图里的中文就是设备上的中文。
+
+原理说明：预览器链接的是 `firmware/components/pet_ui/pet_ui.c` 与 `pet_font/pet_font.c` 本身，
+不是另写一份布局代码，所以预览图与真机走同一套坐标、样式与字形装载路径；
+`lv_conf.h` 里 `LV_COLOR_FORMAT_RGB565_SWAPPED` 与固件一致，保证导出的颜色与真机字节序相同。
