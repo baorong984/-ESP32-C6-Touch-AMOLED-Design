@@ -108,7 +108,8 @@
 | `glyphs[].offset` | 该字形位图在数据块中的起始偏移 |
 
 随后是 `glyph.chunk`（与 `atlas.chunk` 同构：4096 对齐、逐块 CRC、ACK/NACK），
-最后 `glyph.commit`。**注意**：`begin` 会先清空旧字形缓存，上传中断期间中文会显示为缺字。
+最后 `glyph.commit`。**注意**：`begin` 会先清空旧字形缓存，上传中断期间中文会显示为缺字；
+提交成功后设备会重新扫描，仍缺会再请求一次（标签没变且缓存已满时不再重复请求）。
 
 主机渲染字形时必须使用 `ready` 里上报的 `font.base_line`：把基线画在画布
 `y = h - base_line` 处，并上报 `ofs_y = -base_line`。画布高度 `h` 按这批字形里最高的墨迹取
@@ -119,7 +120,7 @@
 | 消息 | 示例 | 说明 |
 |---|---|---|
 | `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限 |
-| `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现标签或固定文案里有缓存中不存在的中文码点时请求字形；主机应以 `glyph.begin/chunk/commit` 应答 |
+| `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现缺字时，请求**固定文案 + 当前标签用到的全部中文字形**（不只缺的），因为 `glyph.begin` 会清空缓存；主机应整批下发 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
 | `err` | `{"v":1,"type":"err","reason":"badjson","detail":"..."}` | 协议错误，`reason` 取值见下 |

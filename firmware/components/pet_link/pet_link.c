@@ -39,6 +39,8 @@ static uint32_t s_state_seq;
 static uint32_t s_atlas_seq;
 static uint32_t s_glyph_seq;
 static size_t s_glyph_bytes;
+static char s_last_label[PET_UI_LABEL_MAX];
+static bool s_glyph_saturated;
 
 static char s_line[LINE_MAX];
 static size_t s_line_len;
@@ -207,20 +209,6 @@ static void send_ready(void)
     pet_link_send(buf);
 }
 
-static size_t collect_cjk(const char *text, uint32_t *out, size_t max)
-{
-    uint32_t tmp[CP_SCAN_MAX];
-    size_t n = pet_font_utf8_decode(text, tmp, CP_SCAN_MAX);
-    size_t k = 0;
-
-    for (size_t i = 0; i < n && k < max; i++) {
-        if (tmp[i] >= 0x80) {
-            out[k++] = tmp[i];
-        }
-    }
-    return k;
-}
-
 static void send_glyph_req(const uint32_t *cps, size_t n)
 {
     char buf[512];
@@ -236,32 +224,75 @@ static void send_glyph_req(const uint32_t *cps, size_t n)
     pet_link_send(buf);
 }
 
-/* 标签与固定文案里出现、但缓存里没有的汉字，向主机要字形 */
-static void request_missing_glyphs(const char *label)
+/* 固定文案 + 当前标签用到的全部中文字形，去重；固定文案优先，缓存满了先保标题 */
+static size_t collect_needed(const char *label, uint32_t *out, size_t max,
+                             bool *overflow)
 {
-    uint32_t cps[CP_SCAN_MAX];
-    uint32_t missing[REQ_MAX];
+    uint32_t fixed[CP_SCAN_MAX];
+    uint32_t tmp[CP_SCAN_MAX];
     size_t n = 0;
-    size_t m;
+    size_t f = pet_ui_fixed_codepoints(fixed, CP_SCAN_MAX);
+    size_t uniq = 0;
 
-    if (label) {
-        n = collect_cjk(label, cps, CP_SCAN_MAX);
-    }
-    if (n < CP_SCAN_MAX) {
-        uint32_t fixed[CP_SCAN_MAX];
-        size_t f = pet_ui_fixed_codepoints(fixed, CP_SCAN_MAX);
-        for (size_t i = 0; i < f && n < CP_SCAN_MAX; i++) {
-            if (fixed[i] >= 0x80) {
-                cps[n++] = fixed[i];
-            }
+    for (size_t i = 0; i < f && n < max; i++) {
+        if (fixed[i] >= 0x80) {
+            out[n++] = fixed[i];
         }
     }
 
-    m = pet_font_collect_missing(cps, n, missing, REQ_MAX);
-    if (m > 0) {
-        ESP_LOGI(TAG, "requesting %u glyphs", (unsigned)m);
-        send_glyph_req(missing, m);
+    if (label) {
+        size_t k = pet_font_utf8_decode(label, tmp, CP_SCAN_MAX);
+
+        for (size_t i = 0; i < k; i++) {
+            if (tmp[i] < 0x80) {
+                continue;
+            }
+            if (n >= max) {
+                *overflow = true;
+                break;
+            }
+            out[n++] = tmp[i];
+        }
     }
+
+    for (size_t i = 0; i < n; i++) {
+        bool dup = false;
+
+        for (size_t j = 0; j < uniq; j++) {
+            if (out[j] == out[i]) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            out[uniq++] = out[i];
+        }
+    }
+    return uniq;
+}
+
+/* 只要有一个字缺，就整批请求：glyph.begin 会清空缓存，只补缺的会把固定文案挤掉，
+   下一轮又反过来补，文字来回抖动 */
+static void request_missing_glyphs(const char *label)
+{
+    uint32_t needed[REQ_MAX];
+    uint32_t missing[REQ_MAX];
+    bool overflow = false;
+    size_t n = collect_needed(label, needed, REQ_MAX, &overflow);
+    size_t m = pet_font_collect_missing(needed, n, missing, REQ_MAX);
+
+    if (m == 0) {
+        return;
+    }
+    if (s_glyph_saturated) {
+        ESP_LOGW(TAG, "%u glyphs still missing, cache is full", (unsigned)m);
+        return;
+    }
+
+    ESP_LOGI(TAG, "requesting %u glyphs (%u needed%s)", (unsigned)m,
+             (unsigned)n, overflow ? ", truncated" : "");
+    send_glyph_req(needed, n);
+    s_glyph_saturated = overflow;
 }
 
 static void handle_state(const cJSON *root)
@@ -310,6 +341,12 @@ static void handle_state(const cJSON *root)
     s_last_state_us = esp_timer_get_time();
     s_state_seq++;
     st.action = s_action;
+
+    /* 标签换了才允许重新请求：否则缓存装不下时会每帧都清一次缓存 */
+    if (strcmp(s_last_label, st.label) != 0) {
+        copy_str(s_last_label, sizeof(s_last_label), st.label);
+        s_glyph_saturated = false;
+    }
 
     if (s_on_state) {
         s_on_state(&st);
@@ -473,6 +510,9 @@ static void handle_glyph_commit(const cJSON *root)
     }
     s_glyph_seq++;
     send_ready();
+    /* begin 清空过缓存，提交后重新扫一遍：整批请求下通常什么都不缺，
+       主机少发了也能自愈 */
+    request_missing_glyphs(s_last_label);
 }
 
 static void finish_chunk(void)
@@ -609,6 +649,8 @@ void pet_link_init(pet_link_state_cb_t on_state)
     s_chunk.expect_nl = false;
     s_chunk.target = CHUNK_NONE;
     s_glyph_bytes = 0;
+    s_last_label[0] = '\0';
+    s_glyph_saturated = false;
     s_last_state_us = esp_timer_get_time();
 
     send_ready();
