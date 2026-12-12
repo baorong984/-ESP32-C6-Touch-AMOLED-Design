@@ -12,8 +12,11 @@ USB 线连 Windows 主机，接收主机推送的 AI Agent 会话状态，在 48
 |---|---|
 | [docs/PRD.md](docs/PRD.md) | 目标、范围、硬件事实、交付阶段、开放项 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 主机↔设备协议 v1 |
+| [docs/HOST-INTEGRATION.md](docs/HOST-INTEGRATION.md) | 主机侧桥接怎么接、踩过哪些坑 |
 | [docs/PROTOTYPE.md](docs/PROTOTYPE.md) | 屏幕布局原型、桌面预览器 |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | 决策记录与被否决项 |
+| [docs/BRINGUP.md](docs/BRINGUP.md) | 板子到货后的验收清单 |
+| [docs/ATLAS-RESUME.md](docs/ATLAS-RESUME.md) | 图集断点续传设计（暂未实现） |
 
 ## 目录
 
@@ -30,7 +33,7 @@ firmware/     ESP-IDF 工程（基于微雪官方例程改 CO5300 驱动）
     pet_anim/   动画调度
     pet_guard/  防烧屏：像素位移、空闲降亮/熄屏、断连保护
 sim/          桌面无头预览器（同一份 pet_ui 代码，导出 PNG）
-tools/        图集转码与真机冒烟测试脚本
+tools/        图集转码、字体生成、真机冒烟、协议检查与假设备联调
 docs/         设计与协议文档
 ```
 
@@ -98,6 +101,15 @@ python tools\pet_smoke.py --port COM5 --atlas-file tools\out\bamboo
 ## 预览器
 
 不接板子看布局与状态切换，见 [docs/PROTOTYPE.md §6](docs/PROTOTYPE.md)。
+
+## 一键回归
+
+```cmd
+python tools\check_all.py
+```
+
+依次跑协议一致性检查（文档 ↔ 固件 ↔ 主机脚本）、主机脚本与假设备的全流程联调、
+模拟器断言；任一项失败以非 0 退出。板子到货后的验收步骤见 [docs/BRINGUP.md](docs/BRINGUP.md)。
 
 ## 字体
 
