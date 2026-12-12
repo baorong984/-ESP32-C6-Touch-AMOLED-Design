@@ -1,0 +1,6 @@
+本目录的 noto_24.c / noto_32.c / noto_48.c 由 tools/gen_fonts.py 生成。
+
+字体：Noto Sans SC
+版权：© 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
+许可：This Font Software is licensed under the SIL Open Font License, Version 1.1. This Font Software is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the SIL Open Font License for the specific language, permissions and limitations governing your use of this Font Software.
+许可链接：http://scripts.sil.org/OFL

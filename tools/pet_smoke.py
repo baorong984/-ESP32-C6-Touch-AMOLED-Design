@@ -30,7 +30,11 @@ PROTO = 1
 CHUNK = 4096
 PET_W, PET_H = 192, 208
 GLYPH_SIZE = 24
-FONT_CANDIDATES = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"]
+FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\simhei.ttf",
+]
 
 
 def crc32(data):
@@ -175,11 +179,16 @@ def upload_atlas(link, pet):
 
 
 class GlyphServer:
-    def __init__(self):
-        path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
-        if not path:
+    def __init__(self, path=None, weight="Medium"):
+        path = path or next((p for p in FONT_CANDIDATES if os.path.exists(p)),
+                            None)
+        if not path or not os.path.exists(path):
             raise SystemExit("找不到中文字体，请用 --font 指定 ttf/ttc 路径")
         self.font = ImageFont.truetype(path, GLYPH_SIZE)
+        try:
+            self.font.set_variation_by_name(weight)
+        except (OSError, ValueError):
+            pass  # 不是可变字体，按默认字重渲染
         self.cache = {}
 
     def render(self, cp, base_line):
@@ -238,6 +247,8 @@ def main():
     ap.add_argument("--pet", default="smoke")
     ap.add_argument("--interval", type=float, default=3.0)
     ap.add_argument("--rounds", type=int, default=0, help="发送多少轮状态后退出，0 为持续")
+    ap.add_argument("--font", help="中文字形用的字体文件，默认按候选列表挑第一个存在的")
+    ap.add_argument("--weight", default="Medium", help="可变字体字重名")
     args = ap.parse_args()
 
     link = Link(args.port, args.baud)
@@ -250,7 +261,7 @@ def main():
     print("设备 ready:", ready)
 
     base_line = ready.get("font", {}).get("base_line", 4)
-    glyphs = GlyphServer()
+    glyphs = GlyphServer(args.font, args.weight)
 
     if args.atlas_file:
         if not upload_atlas_file(link, args.atlas_file):

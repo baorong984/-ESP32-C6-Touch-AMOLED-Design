@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "pet_font.c"
+    SRCS "pet_font.c" "noto_24.c" "noto_32.c" "noto_48.c"
     INCLUDE_DIRS "include"
     REQUIRES lvgl__lvgl pet_crc
 )

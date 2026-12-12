@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "pet_crc.h"
+#include "pet_font_noto.h"
 
 #define GLYPH_BYTES ((size_t)PET_FONT_SIZE_MAX * PET_FONT_SIZE_MAX)
 #define BLOB_BYTES (GLYPH_BYTES * PET_FONT_GLYPH_MAX)
@@ -94,9 +95,10 @@ void pet_font_init(void)
     memset(&s_font, 0, sizeof(s_font));
     s_font.get_glyph_dsc = glyph_dsc;
     s_font.get_glyph_bitmap = glyph_bitmap;
-    s_font.fallback = &lv_font_montserrat_24;
-    s_font.line_height = lv_font_montserrat_24.line_height;
-    s_font.base_line = lv_font_montserrat_24.base_line;
+    /* 拉丁与数字回退到内置的思源黑体，行度量也取它的，主机渲染中文字形时才对得上基线 */
+    s_font.fallback = &noto_24;
+    s_font.line_height = noto_24.line_height;
+    s_font.base_line = noto_24.base_line;
     s_font.static_bitmap = 1;
 
     s_count = 0;

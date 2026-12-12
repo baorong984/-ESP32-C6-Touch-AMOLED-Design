@@ -27,6 +27,9 @@ add_executable(pet_sim
     main.c
     ${FW_COMPONENTS}/pet_ui/pet_ui.c
     ${FW_COMPONENTS}/pet_font/pet_font.c
+    ${FW_COMPONENTS}/pet_font/noto_24.c
+    ${FW_COMPONENTS}/pet_font/noto_32.c
+    ${FW_COMPONENTS}/pet_font/noto_48.c
     ${FW_COMPONENTS}/pet_crc/pet_crc.c
     ${FW_COMPONENTS}/pet_guard/pet_guard.c)
 

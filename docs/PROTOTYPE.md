@@ -25,7 +25,7 @@
 | 顶栏 | 0 | 0 | 480 | 48 | `state` 内容变化或分钟跳变时重绘 |
 | 状态点 | 20 | 20 | 8 | 8 | 圆点，颜色跟随当前动作 |
 | 顶栏标签 | 36 | 12 | 200 | 一行 | 主色白，超宽截断成省略号 |
-| 时间 | 256 | 12 | 76 | 一行 | 右对齐，内置 Montserrat 24；没有 `epoch` 时隐藏 |
+| 时间 | 256 | 12 | 76 | 一行 | 右对齐，内置 `noto_24`；没有 `epoch` 时隐藏 |
 | 服务计数 | 342 | 12 | 100 | 一行 | 右对齐，次级灰 |
 | 健康点 | 452 | 20 | 8 | 8 | 绿/红，表示服务健康，与动作色无关 |
 | 桌宠底板 | 8 | 52 | 464 | 320 | 圆角 24，底色 `#101010`（与转码合成底色绑定） |
@@ -58,8 +58,12 @@
 | 3 | 待操作 | `counts.waiting` | 黄 |
 | 4 | 已结束 | `counts.done` | 灰 |
 
-标题用主机下发字形（24px），数字用内置 Montserrat，颜色为主色白；
-数字位数多了按可用宽度在 48 / 32 / 24 之间降字号。
+标题用主机下发字形（24px），数字用内置 `noto_48`，颜色为主色白；
+数字位数多了按可用宽度在 `noto_48` / `noto_32` / `noto_24` 之间降字号，三个字号按基线对齐。
+
+**字体**：中文由主机用思源黑体 Medium 渲染成 24×24 A8 字形下发；拉丁与数字用
+`tools/gen_fonts.py` 从同一套思源黑体转出的 LVGL 字体（`noto_24` 全 ASCII、`noto_32`/`noto_48` 仅数字），
+所以中西文是同一个风格。
 
 ## 3. 状态 → 动作
 
@@ -186,9 +190,11 @@ cd build && pet_sim.exe
 ```bash
 cd /d/Project/ESP32-C6-Touch-AMOLED-Design/sim/build
 ./pet_sim.exe                      # 占位字形 + 生成 out/glyph_request.json
-python ../../tools/gen_glyphs.py   # 渲染 glyphs.bin（微软雅黑）
+python ../../tools/gen_glyphs.py   # 渲染 glyphs.bin（思源黑体 Medium）
 ./pet_sim.exe                      # 真实中文
 ```
+
+`gen_glyphs.py` 默认用思源黑体 Medium，可用 `--font` / `--weight` 换字体与字重。
 
 `gen_glyphs.py` 产出的字形位图与主机下发给设备的完全一致（A8、同一基线处理），
 所以预览图里的中文就是设备上的中文。

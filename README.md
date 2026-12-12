@@ -98,3 +98,16 @@ python tools\pet_smoke.py --port COM5 --atlas-file tools\out\bamboo
 ## 预览器
 
 不接板子看布局与状态切换，见 [docs/PROTOTYPE.md §6](docs/PROTOTYPE.md)。
+
+## 字体
+
+中文字形由主机按需下发，默认用思源黑体 Medium 渲染；拉丁与数字是固件内置的 LVGL 字体，
+由同一套思源黑体转出，中西文风格统一：
+
+```cmd
+python tools\gen_fonts.py
+```
+
+依赖：`fonttools`、`lv_font_conv`（`npm install lv_font_conv`）。产物
+`firmware/components/pet_font/noto_24.c` / `noto_32.c` / `noto_48.c` 已入库，
+重新生成会覆盖它们；字体授权见同目录的 `NOTO-ATTRIBUTION.txt`（SIL OFL 1.1）。

@@ -3,11 +3,13 @@
 #include <stdio.h>
 
 #include "pet_font.h"
+#include "pet_font_noto.h"
 
 #define COL_COUNT 4
 #define BAR_TEXT_Y 12
-#define GRID_TITLE_Y (PET_UI_GRID_Y + 10)
-#define GRID_VALUE_Y (PET_UI_GRID_Y + 38)
+/* 计数卡片里的标题与数字按基线定位，换字号时数字才不会上下飘 */
+#define GRID_TITLE_BASELINE (PET_UI_GRID_Y + 39)
+#define GRID_VALUE_BASELINE (PET_UI_GRID_Y + 80)
 
 /* 顶栏：状态点 + 标签 …… 时间 + 服务计数 + 健康点 */
 #define STATE_DOT_X 20
@@ -123,9 +125,9 @@ static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, uint32_t hex)
 static const lv_font_t *value_font(const char *text, int width)
 {
     static const lv_font_t *const fonts[] = {
-        &lv_font_montserrat_48,
-        &lv_font_montserrat_32,
-        &lv_font_montserrat_24,
+        &noto_48,
+        &noto_32,
+        &noto_24,
     };
     lv_point_t size;
 
@@ -137,6 +139,14 @@ static const lv_font_t *value_font(const char *text, int width)
         }
     }
     return fonts[sizeof(fonts) / sizeof(fonts[0]) - 1];
+}
+
+/* 不同字号的行度量不同，按基线定位才能让同一行的文字落在同一条线上 */
+static void place_baseline(lv_obj_t *label, int baseline)
+{
+    const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+
+    lv_obj_set_y(label, baseline - (font->line_height - font->base_line));
 }
 
 static lv_obj_t *make_card(lv_obj_t *parent, int index)
@@ -180,8 +190,8 @@ void pet_ui_init(void)
     time_label = make_label(root, TIME_LABEL_X, BAR_TEXT_Y, TIME_LABEL_W,
                             COLOR_TEXT);
     lv_obj_set_style_text_align(time_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_obj_set_style_text_font(time_label, &lv_font_montserrat_24, LV_PART_MAIN);
-    lv_obj_set_height(time_label, lv_font_montserrat_24.line_height);
+    lv_obj_set_style_text_font(time_label, &noto_24, LV_PART_MAIN);
+    lv_obj_set_height(time_label, noto_24.line_height);
     lv_obj_set_hidden(time_label, true);
 
     svc_label = make_label(root, SVC_LABEL_X, BAR_TEXT_Y, SVC_LABEL_W,
@@ -224,18 +234,19 @@ void pet_ui_init(void)
 
         make_card(root, i);
 
-        col_title[i] = make_label(root, x, GRID_TITLE_Y, w, 0);
+        col_title[i] = make_label(root, x, 0, w, 0);
         lv_obj_set_style_text_align(col_title[i], LV_TEXT_ALIGN_LEFT,
                                     LV_PART_MAIN);
         lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
         lv_label_set_text(col_title[i], kTitles[i]);
+        place_baseline(col_title[i], GRID_TITLE_BASELINE);
 
-        col_value[i] = make_label(root, x, GRID_VALUE_Y, w, COLOR_TEXT);
+        col_value[i] = make_label(root, x, 0, w, COLOR_TEXT);
         lv_obj_set_style_text_align(col_value[i], LV_TEXT_ALIGN_LEFT,
                                     LV_PART_MAIN);
-        lv_obj_set_style_text_font(col_value[i], &lv_font_montserrat_48,
-                                   LV_PART_MAIN);
+        lv_obj_set_style_text_font(col_value[i], &noto_48, LV_PART_MAIN);
         lv_label_set_text(col_value[i], "0");
+        place_baseline(col_value[i], GRID_VALUE_BASELINE);
     }
 }
 
@@ -265,6 +276,7 @@ void pet_ui_set_font(const lv_font_t *font)
     lv_obj_set_height(svc_label, font->line_height);
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_set_style_text_font(col_title[i], font, LV_PART_MAIN);
+        place_baseline(col_title[i], GRID_TITLE_BASELINE);
     }
 }
 
@@ -330,6 +342,7 @@ void pet_ui_set_status(const pet_status_t *st)
                                                       CARD_PAD * 2),
                                    LV_PART_MAIN);
         lv_label_set_text(col_value[i], buf);
+        place_baseline(col_value[i], GRID_VALUE_BASELINE);
     }
 }
 
