@@ -17,7 +17,9 @@ static const char *TAG = "pet_link";
 
 #define RX_RING_SIZE 8192
 #define TX_RING_SIZE 1024
-#define PET_LINE_MAX 512
+/* 单行 JSON 上限：满载 glyph.begin（32 个字形）实测 2367 字节，
+   真实桌宠的 atlas.begin（9 个动作）551 字节，512 会直接 err(toobig) */
+#define PET_LINE_MAX 4096
 #define READ_CHUNK 256
 #define SEND_TIMEOUT_MS 50
 #define CHUNK_TIMEOUT_US 2000000

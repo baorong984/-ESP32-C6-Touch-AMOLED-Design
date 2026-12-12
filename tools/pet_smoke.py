@@ -41,23 +41,62 @@ def crc32(data):
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-class Link:
+class SerialTransport:
+    """真实串口"""
+
     def __init__(self, port, baud):
         self.ser = serial.Serial(port, baud, timeout=0.05)
+
+    def write(self, data):
+        self.ser.write(data)
+
+    def read(self, n):
+        return self.ser.read(n)
+
+    def close(self):
+        self.ser.close()
+
+
+class LoopTransport:
+    """内存管道，对端是 fake_device.FakeDevice，用于不接板子的联调"""
+
+    def __init__(self, device):
+        self.device = device
+        self.pending = bytearray(device.boot())
+
+    def write(self, data):
+        self.pending += self.device.feed(data)
+
+    def read(self, n):
+        out = bytes(self.pending[:n])
+        del self.pending[:n]
+        return out
+
+    def advance(self, seconds):
+        """推进假设备时钟，用来触发块超时"""
+        self.pending += self.device.advance(seconds)
+
+    def close(self):
+        pass
+
+
+class Link:
+    def __init__(self, transport):
+        self.transport = transport
         self.buf = bytearray()
         self.queue = []
 
     def send_json(self, obj):
         line = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
-        self.ser.write(line.encode("utf-8") + b"\n")
+        self.transport.write(line.encode("utf-8") + b"\n")
 
     def send_blob(self, header, payload):
         self.send_json(header)
-        self.ser.write(payload)
-        self.ser.write(b"\n")
+        self.transport.write(payload)
+        self.transport.write(b"\n")
 
     def _read(self):
-        data = self.ser.read(512)
+        data = self.transport.read(512)
         if data:
             self.buf += data
         while b"\n" in self.buf:
@@ -244,7 +283,9 @@ STATES = [
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", required=True, help="设备 COM 口，例如 COM5")
+    ap.add_argument("--port", help="设备 COM 口，例如 COM5")
+    ap.add_argument("--fake", action="store_true",
+                    help="不接板子，用 tools/fake_device.py 联调")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--atlas", action="store_true", help="下发合成图集")
     ap.add_argument("--atlas-file", help="下发真实图集，填 make_atlas.py 的输出前缀")
@@ -255,8 +296,17 @@ def main():
     ap.add_argument("--weight", default="Medium", help="可变字体字重名")
     args = ap.parse_args()
 
-    link = Link(args.port, args.baud)
-    print("已打开 %s @ %d" % (args.port, args.baud))
+    if args.fake:
+        from fake_device import FakeDevice
+        transport = LoopTransport(FakeDevice())
+        print("假设备联调（不接板子）")
+    else:
+        if not args.port:
+            raise SystemExit("需要 --port，或用 --fake 走假设备")
+        transport = SerialTransport(args.port, args.baud)
+        print("已打开 %s @ %d" % (args.port, args.baud))
+
+    link = Link(transport)
 
     link.send_json({"v": PROTO, "type": "hello"})
     ready = link.wait_for({"ready"}, timeout=10)
