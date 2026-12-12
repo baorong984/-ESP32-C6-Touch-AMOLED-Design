@@ -86,23 +86,24 @@
 
 ### 2.7 glyph.begin / glyph.chunk / glyph.commit（字形下发）
 
-设备不内置中文字库。ASCII 与数字由设备内置 Montserrat 24 渲染，中文字形由主机按需下发，
-存放在设备 RAM 缓存中（最多 32 个字形，每个 24×24 A8 = 576 B）。
+设备不内置中文字库。ASCII 与数字由设备内置的思源黑体子集（`noto_24`）渲染，中文字形由主机按需下发，
+存放在设备 RAM 缓存中（最多 32 个字形，每个位图最大 24×32 A8 = 768 B）。
 
 ```json
-{"v":1,"type":"glyph.begin","size":24,"count":2,"bytes":1152,"crc":1234567890,
- "glyphs":[{"cp":36827,"adv":24,"w":24,"h":24,"ofs_x":0,"ofs_y":-5,"offset":0},
-           {"cp":34892,"adv":24,"w":24,"h":24,"ofs_x":0,"ofs_y":-5,"offset":576}]}
+{"v":1,"type":"glyph.begin","size":24,"count":2,"bytes":1344,"crc":1234567890,
+ "glyphs":[{"cp":36827,"adv":24,"w":24,"h":28,"ofs_x":0,"ofs_y":-7,"offset":0},
+           {"cp":34892,"adv":24,"w":24,"h":28,"ofs_x":0,"ofs_y":-7,"offset":672}]}
 ```
 
 | 字段 | 说明 |
 |---|---|
-| `size` | 字形框边长，v1 固定 24 |
+| `size` | 字形框宽度（字号），v1 固定 24 |
 | `count` | 字形个数，≤ 32 |
 | `bytes` | 字形数据总长，必须等于各字形 `w×h` 之和 |
 | `glyphs[].cp` | Unicode 码点 |
 | `glyphs[].adv` | 步进宽度（像素） |
-| `glyphs[].w` / `h` | 位图宽高，≤ 24 |
+| `glyphs[].w` | 位图宽，≤ `size` |
+| `glyphs[].h` | 位图高，≤ `ready.font.glyph_h_max`（当前 32）。**必须高于字号**：汉字墨迹会高出基线约 21px，画布只有 24 行会把顶部裁掉 |
 | `glyphs[].ofs_x` / `ofs_y` | 位图相对基线的偏移，`ofs_y` 为负表示下沉 |
 | `glyphs[].offset` | 该字形位图在数据块中的起始偏移 |
 
@@ -110,13 +111,14 @@
 最后 `glyph.commit`。**注意**：`begin` 会先清空旧字形缓存，上传中断期间中文会显示为缺字。
 
 主机渲染字形时必须使用 `ready` 里上报的 `font.base_line`：把基线画在画布
-`y = size - base_line` 处，并上报 `ofs_y = -base_line`。
+`y = h - base_line` 处，并上报 `ofs_y = -base_line`。画布高度 `h` 按这批字形里最高的墨迹取
+（思源黑体 24px 约 28 行），不要写死成字号。
 
 ## 3. 设备 → 主机
 
 | 消息 | 示例 | 说明 |
 |---|---|---|
-| `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":28,"base_line":5}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用 |
+| `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限 |
 | `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现标签或固定文案里有缓存中不存在的中文码点时请求字形；主机应以 `glyph.begin/chunk/commit` 应答 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |

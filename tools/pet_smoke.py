@@ -179,7 +179,7 @@ def upload_atlas(link, pet):
 
 
 class GlyphServer:
-    def __init__(self, path=None, weight="Medium"):
+    def __init__(self, path=None, weight="Medium", h_max=32):
         path = path or next((p for p in FONT_CANDIDATES if os.path.exists(p)),
                             None)
         if not path or not os.path.exists(path):
@@ -189,31 +189,35 @@ class GlyphServer:
             self.font.set_variation_by_name(weight)
         except (OSError, ValueError):
             pass  # 不是可变字体，按默认字重渲染
-        self.cache = {}
+        self.h_max = h_max
 
-    def render(self, cp, base_line):
-        if cp in self.cache:
-            return self.cache[cp]
-        ch = chr(cp)
-        img = Image.new("L", (GLYPH_SIZE, GLYPH_SIZE), 0)
-        draw = ImageDraw.Draw(img)
-        draw.text((0, GLYPH_SIZE - base_line), ch, font=self.font, fill=255,
-                  anchor="ls")
-        adv = max(1, int(round(self.font.getlength(ch))))
-        self.cache[cp] = (adv, img.tobytes())
-        return self.cache[cp]
+    def render_batch(self, chars, base_line):
+        """整批渲染：画布高度按最高墨迹算，汉字顶部才不会被裁"""
+        ink_top = max(-self.font.getbbox(chr(cp), anchor="ls")[1]
+                      for cp in chars)
+        height = max(GLYPH_SIZE, base_line + ink_top)
+        if height > self.h_max:
+            print("  警告：需要 %d 行画布，超过设备上限 %d，顶部会被裁"
+                  % (height, self.h_max))
+            height = self.h_max
+
+        entries = []
+        blob = bytearray()
+        for cp in chars:
+            ch = chr(cp)
+            img = Image.new("L", (GLYPH_SIZE, height), 0)
+            ImageDraw.Draw(img).text((0, height - base_line), ch,
+                                     font=self.font, fill=255, anchor="ls")
+            adv = max(1, int(round(self.font.getlength(ch))))
+            entries.append({"cp": cp, "adv": adv, "w": GLYPH_SIZE,
+                            "h": height, "ofs_x": 0, "ofs_y": -base_line,
+                            "offset": len(blob)})
+            blob += img.tobytes()
+        return entries, bytes(blob)
 
 
 def handle_glyph_req(link, glyphs, chars, base_line):
-    entries = []
-    blob = bytearray()
-    for cp in chars:
-        adv, data = glyphs.render(cp, base_line)
-        entries.append({"cp": cp, "adv": adv, "w": GLYPH_SIZE,
-                        "h": GLYPH_SIZE, "ofs_x": 0, "ofs_y": -base_line,
-                        "offset": len(blob)})
-        blob += data
-    blob = bytes(blob)
+    entries, blob = glyphs.render_batch(chars, base_line)
 
     begin = {"v": PROTO, "type": "glyph.begin", "size": GLYPH_SIZE,
              "count": len(entries), "bytes": len(blob), "crc": crc32(blob),
@@ -261,7 +265,8 @@ def main():
     print("设备 ready:", ready)
 
     base_line = ready.get("font", {}).get("base_line", 4)
-    glyphs = GlyphServer(args.font, args.weight)
+    glyphs = GlyphServer(args.font, args.weight,
+                         ready.get("font", {}).get("glyph_h_max", 32))
 
     if args.atlas_file:
         if not upload_atlas_file(link, args.atlas_file):

@@ -15,7 +15,7 @@
 #define RENDER_TICKS 20
 #define TICK_MS 5
 #define GLYPH_SIZE 24
-#define GLYPH_BYTES (GLYPH_SIZE * GLYPH_SIZE)
+#define GLYPH_BYTES (GLYPH_SIZE * PET_FONT_GLYPH_H_MAX)
 #define GLYPH_FILE "glyphs.bin"
 #define CP_MAX 128
 
@@ -115,8 +115,8 @@ static void write_glyph_request(const uint32_t *cps, size_t n, int base_line)
     if (!f) {
         return;
     }
-    fprintf(f, "{\"size\":%d,\"base_line\":%d,\"chars\":[", GLYPH_SIZE,
-            base_line);
+    fprintf(f, "{\"size\":%d,\"base_line\":%d,\"h_max\":%d,\"chars\":[",
+            GLYPH_SIZE, base_line, PET_FONT_GLYPH_H_MAX);
     for (size_t i = 0; i < n; i++) {
         fprintf(f, "%s%u", i ? "," : "", (unsigned)cps[i]);
     }

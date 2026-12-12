@@ -8,6 +8,8 @@
 
 #define PET_FONT_GLYPH_MAX 32
 #define PET_FONT_SIZE_MAX 24
+/* 字形画布高度上限：汉字墨迹会高出基线约 21px，画布必须比字号高，否则顶部被裁 */
+#define PET_FONT_GLYPH_H_MAX 32
 
 #ifdef __cplusplus
 extern "C" {

@@ -5,7 +5,7 @@
 #include "pet_crc.h"
 #include "pet_font_noto.h"
 
-#define GLYPH_BYTES ((size_t)PET_FONT_SIZE_MAX * PET_FONT_SIZE_MAX)
+#define GLYPH_BYTES ((size_t)PET_FONT_SIZE_MAX * PET_FONT_GLYPH_H_MAX)
 #define BLOB_BYTES (GLYPH_BYTES * PET_FONT_GLYPH_MAX)
 
 typedef struct {
@@ -207,7 +207,7 @@ bool pet_font_add_glyph(uint32_t cp, uint16_t adv, uint16_t w, uint16_t h,
     if (!s_staging || s_count >= PET_FONT_GLYPH_MAX) {
         return false;
     }
-    if (w == 0 || h == 0 || w > s_size || h > s_size) {
+    if (w == 0 || h == 0 || w > s_size || h > PET_FONT_GLYPH_H_MAX) {
         return false;
     }
     if (offset + (size_t)w * h > s_bytes) {

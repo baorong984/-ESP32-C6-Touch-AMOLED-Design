@@ -52,6 +52,7 @@ def main():
 
     size = int(req["size"])
     base_line = int(req["base_line"])
+    h_max = int(req.get("h_max", 32))
     chars = req["chars"]
 
     path = args.font or next((p for p in FONT_CANDIDATES
@@ -61,15 +62,24 @@ def main():
     font = load_font(path, size, args.weight)
     print("字体：%s（%s）" % (path, args.weight))
 
+    # 画布高度按最高墨迹算：汉字会高出基线约 21px，画布只有字号高会把顶部裁掉
+    ink_top = max(-font.getbbox(chr(cp), anchor="ls")[1] for cp in chars)
+    height = max(size, base_line + ink_top)
+    if height > h_max:
+        print("警告：需要 %d 行画布，超过设备上限 %d，字形顶部会被裁"
+              % (height, h_max))
+        height = h_max
+    print("画布 %dx%d，基线 y=%d" % (size, height, height - base_line))
+
     entries = []
     blob = bytearray()
     for cp in chars:
         ch = chr(cp)
-        img = Image.new("L", (size, size), 0)
+        img = Image.new("L", (size, height), 0)
         draw = ImageDraw.Draw(img)
-        draw.text((0, size - base_line), ch, font=font, fill=255, anchor="ls")
+        draw.text((0, height - base_line), ch, font=font, fill=255, anchor="ls")
         adv = max(1, int(round(font.getlength(ch))))
-        entries.append((cp, adv, size, size, 0, -base_line, len(blob)))
+        entries.append((cp, adv, size, height, 0, -base_line, len(blob)))
         blob += img.tobytes()
 
     blob = bytes(blob)

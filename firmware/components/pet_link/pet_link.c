@@ -198,10 +198,12 @@ static void send_ready(void)
     snprintf(buf, sizeof(buf),
              "{\"v\":%d,\"type\":\"ready\",\"fw\":\"0.1.0\",\"proto\":%d,"
              "\"pet\":\"%s\",\"atlas_crc\":%u,"
-             "\"font\":{\"size\":%d,\"line_height\":%d,\"base_line\":%d}}",
+             "\"font\":{\"size\":%d,\"line_height\":%d,\"base_line\":%d,"
+             "\"glyph_h_max\":%d}}",
              PET_PROTO_VERSION, PET_PROTO_VERSION, m ? m->pet : "",
              m ? (unsigned)m->crc : 0u, PET_FONT_SIZE_MAX,
-             (int)font->line_height, (int)font->base_line);
+             (int)font->line_height, (int)font->base_line,
+             PET_FONT_GLYPH_H_MAX);
     pet_link_send(buf);
 }
 
