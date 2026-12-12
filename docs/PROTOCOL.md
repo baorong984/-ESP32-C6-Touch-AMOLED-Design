@@ -18,6 +18,8 @@
 {"v":1,"type":"hello","host":"qoder-desktop"}
 ```
 
+`host` 只是主机自报身份，设备不解析；设备收到 `hello` 后回 `ready`。设备对不认识的消息类型一律忽略。
+
 ### 2.2 state（状态帧，高频）
 
 ```json
@@ -123,11 +125,11 @@
 | `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现缺字时，请求**固定文案 + 当前标签用到的全部中文字形**（不只缺的），因为 `glyph.begin` 会清空缓存；主机应整批下发 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
-| `err` | `{"v":1,"type":"err","reason":"badjson","detail":"..."}` | 协议错误，`reason` 取值见下 |
+| `err` | `{"v":1,"type":"err","reason":"badjson"}` | 协议错误，`reason` 取值见下 |
 | `pong` | `{"v":1,"type":"pong"}` | 响应 ping |
 | `log` | `{"v":1,"type":"log","level":"info","msg":"..."}` | 设备日志，便于主机侧排障。屏幕状态变化时固定发 `screen=active\|dim\|off on=<亮屏秒数>` |
 
-`err.reason` 取值：`badjson`、`badversion`、`badfield`、`toobig`、`noatlas`、`crc`、`flash`、`busy`。
+`err.reason` 取值：`badjson`、`badversion`、`badfield`、`toobig`、`noatlas`、`crc`、`flash`。
 
 ## 4. 校验与流控
 
