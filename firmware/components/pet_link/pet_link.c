@@ -17,7 +17,7 @@ static const char *TAG = "pet_link";
 
 #define RX_RING_SIZE 8192
 #define TX_RING_SIZE 1024
-#define LINE_MAX 512
+#define PET_LINE_MAX 512
 #define READ_CHUNK 256
 #define SEND_TIMEOUT_MS 50
 #define CHUNK_TIMEOUT_US 2000000
@@ -42,7 +42,7 @@ static size_t s_glyph_bytes;
 static char s_last_label[PET_UI_LABEL_MAX];
 static bool s_glyph_saturated;
 
-static char s_line[LINE_MAX];
+static char s_line[PET_LINE_MAX];
 static size_t s_line_len;
 static bool s_line_overflow;
 static uint8_t s_rx[READ_CHUNK];
@@ -626,7 +626,7 @@ static void feed(uint8_t c)
     if (c == '\r') {
         return;
     }
-    if (s_line_len + 1 >= LINE_MAX) {
+    if (s_line_len + 1 >= PET_LINE_MAX) {
         s_line_overflow = true;
         return;
     }
