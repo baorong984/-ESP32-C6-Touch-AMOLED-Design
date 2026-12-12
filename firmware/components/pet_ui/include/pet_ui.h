@@ -44,6 +44,8 @@ typedef struct {
     bool services_ok;
     bool connected;
     pet_action_t action;
+    int64_t epoch;  /* 主机给的 Unix 秒，0 表示没给 */
+    int32_t tz_min; /* 相对 UTC 的分钟偏移，用于把 epoch 换算成本地时间 */
 } pet_status_t;
 
 typedef void (*pet_ui_touch_cb_t)(bool on_pet);
@@ -64,6 +66,9 @@ void pet_ui_set_offset(int dx, int dy);
 
 /* 顶栏与计数标题用该字体（主机下发字形）；传 NULL 保持默认字体 */
 void pet_ui_set_font(const lv_font_t *font);
+
+/* 顶栏时间，传 NULL 或空串则隐藏（主机还没给过 epoch 时） */
+void pet_ui_set_time(const char *hhmm);
 
 /* 固定文案用到的码点，供设备向主机请求字形 */
 size_t pet_ui_fixed_codepoints(uint32_t *out, size_t max);

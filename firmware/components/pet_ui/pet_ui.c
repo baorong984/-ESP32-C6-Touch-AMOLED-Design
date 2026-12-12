@@ -8,19 +8,38 @@
 #define BAR_TEXT_Y 12
 #define GRID_TITLE_Y (PET_UI_GRID_Y + 10)
 #define GRID_VALUE_Y (PET_UI_GRID_Y + 38)
-#define CARD_COLOR 0x161616
+
+/* 顶栏：状态点 + 标签 …… 时间 + 服务计数 + 健康点 */
+#define STATE_DOT_X 20
+#define STATE_DOT_Y 20
+#define STATE_DOT_SIZE 8
+#define BAR_LABEL_X 36
+#define BAR_LABEL_W 200
+#define TIME_LABEL_X 256
+#define TIME_LABEL_W 76
+#define SVC_LABEL_X 342
+#define SVC_LABEL_W 100
+#define SVC_DOT_X 452
+
+#define CARD_PAD 14
+#define CARD_COLOR 0x1C1C1E
+#define CARD_RADIUS 20
+
+/* 底板色与 tools/make_atlas.py 的合成底色绑定：帧是按这个底色合成的，改这里要同步改转码工具 */
 #define STAGE_COLOR 0x101010
 #define STAGE_X 8
 #define STAGE_Y 52
 #define STAGE_W (PET_UI_SCREEN_W - 16)
 #define STAGE_H 320
+#define STAGE_RADIUS 24
 
-#define COLOR_TEXT 0xE6E6E6
-#define COLOR_MUTED 0x8B8D98
-#define COLOR_ERROR 0xE5484D
-#define COLOR_RUNNING 0x30A46C
-#define COLOR_WAITING 0xF5A524
-#define COLOR_DONE 0x8B8D98
+/* iOS 深色系统色：数字用主色，状态色只出现在标题上 */
+#define COLOR_TEXT 0xFFFFFF
+#define COLOR_SECONDARY 0x8E8E93
+#define COLOR_ERROR 0xFF453A
+#define COLOR_RUNNING 0x30D158
+#define COLOR_WAITING 0xFFD60A
+#define COLOR_DONE 0x8E8E93
 
 static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作",
                                                "已结束"};
@@ -30,6 +49,7 @@ static const char *const kDisconnected = "未连接";
 static lv_obj_t *root;
 static lv_obj_t *state_bar;
 static lv_obj_t *bar_label;
+static lv_obj_t *time_label;
 static lv_obj_t *svc_label;
 static lv_obj_t *svc_dot;
 static lv_obj_t *pet_img;
@@ -125,7 +145,7 @@ static lv_obj_t *make_card(lv_obj_t *parent, int index)
                                 PET_UI_GRID_Y, PET_UI_COL_W - PET_UI_CARD_INSET * 2,
                                 PET_UI_GRID_H - 8);
 
-    lv_obj_set_style_radius(card, 12, LV_PART_MAIN);
+    lv_obj_set_style_radius(card, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(card, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_PART_MAIN);
     return card;
@@ -142,30 +162,44 @@ void pet_ui_init(void)
     /* 全部内容挂在 root 下，像素位移只需要移动 root */
     root = make_plain(scr, 0, 0, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
 
-    state_bar = make_plain(root, 16, BAR_TEXT_Y, 4, 24);
-    lv_obj_set_style_radius(state_bar, 2, LV_PART_MAIN);
+    state_bar = make_plain(root, STATE_DOT_X, STATE_DOT_Y, STATE_DOT_SIZE,
+                           STATE_DOT_SIZE);
+    lv_obj_set_style_radius(state_bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(state_bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(state_bar, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(state_bar, lv_color_hex(COLOR_SECONDARY),
+                              LV_PART_MAIN);
 
-    bar_label = make_label(root, 28, BAR_TEXT_Y, 268, COLOR_TEXT);
+    bar_label = make_label(root, BAR_LABEL_X, BAR_TEXT_Y, BAR_LABEL_W,
+                           COLOR_TEXT);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     /* 标签长度由主机决定，超宽时截断成省略号，绝不能折行压到桌宠底板上 */
     lv_label_set_long_mode(bar_label, LV_LABEL_LONG_DOT);
     lv_label_set_text(bar_label, "--");
 
-    svc_label = make_label(root, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
+    /* 时间只有数字，用内置字体即可，不占主机下发的字形缓存 */
+    time_label = make_label(root, TIME_LABEL_X, BAR_TEXT_Y, TIME_LABEL_W,
+                            COLOR_TEXT);
+    lv_obj_set_style_text_align(time_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(time_label, &lv_font_montserrat_24, LV_PART_MAIN);
+    lv_obj_set_height(time_label, lv_font_montserrat_24.line_height);
+    lv_obj_set_hidden(time_label, true);
+
+    svc_label = make_label(root, SVC_LABEL_X, BAR_TEXT_Y, SVC_LABEL_W,
+                           COLOR_SECONDARY);
     lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_label_set_long_mode(svc_label, LV_LABEL_LONG_DOT);
     lv_label_set_text(svc_label, "--/--");
 
-    svc_dot = make_plain(root, 446, BAR_TEXT_Y + 5, 10, 10);
+    svc_dot = make_plain(root, SVC_DOT_X, STATE_DOT_Y, STATE_DOT_SIZE,
+                         STATE_DOT_SIZE);
     lv_obj_set_style_radius(svc_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(svc_dot, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_SECONDARY),
+                              LV_PART_MAIN);
 
     /* 桌宠底板：让顶栏 / 桌宠 / 计数三个区域边界清楚 */
     lv_obj_t *stage = make_plain(root, STAGE_X, STAGE_Y, STAGE_W, STAGE_H);
-    lv_obj_set_style_radius(stage, 16, LV_PART_MAIN);
+    lv_obj_set_style_radius(stage, STAGE_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(stage, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, LV_PART_MAIN);
 
@@ -185,17 +219,20 @@ void pet_ui_init(void)
     frame_dsc.data = NULL;
 
     for (int i = 0; i < COL_COUNT; i++) {
-        int x = i * PET_UI_COL_W + PET_UI_CARD_INSET;
-        int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2;
+        int x = i * PET_UI_COL_W + PET_UI_CARD_INSET + CARD_PAD;
+        int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2 - CARD_PAD * 2;
 
         make_card(root, i);
 
         col_title[i] = make_label(root, x, GRID_TITLE_Y, w, 0);
+        lv_obj_set_style_text_align(col_title[i], LV_TEXT_ALIGN_LEFT,
+                                    LV_PART_MAIN);
         lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
         lv_label_set_text(col_title[i], kTitles[i]);
 
-        col_value[i] = make_label(root, x, GRID_VALUE_Y, w, 0);
-        lv_obj_set_style_text_color(col_value[i], col_color(i), LV_PART_MAIN);
+        col_value[i] = make_label(root, x, GRID_VALUE_Y, w, COLOR_TEXT);
+        lv_obj_set_style_text_align(col_value[i], LV_TEXT_ALIGN_LEFT,
+                                    LV_PART_MAIN);
         lv_obj_set_style_text_font(col_value[i], &lv_font_montserrat_48,
                                    LV_PART_MAIN);
         lv_label_set_text(col_value[i], "0");
@@ -264,6 +301,8 @@ void pet_ui_set_status(const pet_status_t *st)
     if (st->connected) {
         state_color = action_color(st->action);
         lv_label_set_text(bar_label, st->label);
+        lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
+                                    LV_PART_MAIN);
         snprintf(buf, sizeof(buf), "%s %u/%u", kSvcPrefix, st->services_up,
                  st->services_total);
         lv_label_set_text(svc_label, buf);
@@ -272,23 +311,35 @@ void pet_ui_set_status(const pet_status_t *st)
                                                   : lv_color_hex(COLOR_ERROR),
                                   LV_PART_MAIN);
     } else {
-        state_color = lv_color_hex(COLOR_MUTED);
+        state_color = lv_color_hex(COLOR_SECONDARY);
         lv_label_set_text(bar_label, kDisconnected);
+        lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_SECONDARY),
+                                    LV_PART_MAIN);
         lv_label_set_text(svc_label, "--/--");
-        lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED),
+        lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_SECONDARY),
                                   LV_PART_MAIN);
     }
 
-    lv_obj_set_style_text_color(bar_label, state_color, LV_PART_MAIN);
     lv_obj_set_style_bg_color(state_bar, state_color, LV_PART_MAIN);
 
     for (int i = 0; i < COL_COUNT; i++) {
         snprintf(buf, sizeof(buf), "%u", st->counts[i]);
         lv_obj_set_style_text_font(col_value[i],
                                    value_font(buf, PET_UI_COL_W -
-                                                      PET_UI_CARD_INSET * 2),
+                                                      PET_UI_CARD_INSET * 2 -
+                                                      CARD_PAD * 2),
                                    LV_PART_MAIN);
         lv_label_set_text(col_value[i], buf);
+    }
+}
+
+void pet_ui_set_time(const char *hhmm)
+{
+    bool show = hhmm && hhmm[0];
+
+    lv_obj_set_hidden(time_label, !show);
+    if (show) {
+        lv_label_set_text(time_label, hhmm);
     }
 }
 

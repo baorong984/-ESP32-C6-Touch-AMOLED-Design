@@ -23,7 +23,7 @@
 ```json
 {"v":1,"type":"state","action":"running","label":"Qoder · 进行中",
  "counts":{"error":0,"running":2,"waiting":1,"done":5},
- "services":{"up":3,"total":3,"ok":true},"epoch":1700000000}
+ "services":{"up":3,"total":3,"ok":true},"epoch":1700000000,"tz":480}
 ```
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -32,7 +32,8 @@
 | `label` | string | 否 | 短标签，最长 24 个字符，超长截断 |
 | `counts` | object | 是 | `error` / `running` / `waiting` / `done` 四个非负整数 |
 | `services` | object | 是 | `up`、`total` 非负整数；`ok` 布尔 |
-| `epoch` | int | 否 | Unix 秒。用于 RTC 对时与顶栏时间 |
+| `epoch` | int | 否 | Unix 秒（UTC）。设备以它为基准用本地定时器推算顶栏时间；缺省或 0 时隐藏时间 |
+| `tz` | int | 否 | 相对 UTC 的分钟偏移（东八区为 480）。缺省按 0 处理，即显示 UTC |
 
 **动作推导规则**（`action` 缺省时）：`error>0`→`failed`；否则 `running>0`→`running`；否则 `waiting>0`→`waiting`；否则 `idle`。与主机 `pet-renderer.js` 的映射一致。
 

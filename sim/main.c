@@ -233,6 +233,22 @@ static void expect(bool ok, const char *what)
     }
 }
 
+/* 指定矩形里的非黑像素数 */
+static int region_pixels(int x0, int y0, int w, int h)
+{
+    int n = 0;
+
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            if (framebuffer[i] || framebuffer[i + 1]) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 /* 不该有内容的缝隙里出现的非黑像素数：文本换行或溢出时会在这里留下痕迹 */
 static int stray_pixels(void)
 {
@@ -322,6 +338,7 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
 
     printf("scenario: boundary inputs\n");
 
+    pet_ui_set_time("23:59");
     st->connected = true;
     st->action = PET_ACTION_RUNNING;
     snprintf(st->label, sizeof(st->label), "%s", kLongAscii);
@@ -365,6 +382,13 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
                                               PET_FONT_GLYPH_MAX));
     expect(pet_font_collect_missing(cps, n, missing, PET_FONT_GLYPH_MAX) > 0,
            "未缓存的中文码点会被收集并向主机请求");
+
+    expect(region_pixels(256, 12, 76, 28) > 0, "顶栏时间已显示");
+    pet_ui_set_time(NULL);
+    render(RENDER_TICKS);
+    expect(region_pixels(256, 12, 76, 28) == 0, "没有 epoch 时时间隐藏");
+    pet_ui_set_time("14:32");
+    render(RENDER_TICKS);
 }
 
 static void touch_checks(void)
@@ -534,6 +558,7 @@ int main(void)
         install_stub_glyphs(cps, cp_count, base_line);
     }
     pet_ui_set_font(pet_font_get());
+    pet_ui_set_time("14:32");
 
     snprintf(st.label, sizeof(st.label), "%s", kLabels[0]);
     st.counts[0] = 0;

@@ -32,11 +32,54 @@ static pet_status_t s_status;
 static bool s_dirty;
 static volatile bool s_tap_pending;
 
+/* 软件时钟：以主机给的 epoch 为基准，用 esp_timer 推算，不依赖 RTC */
+static int64_t s_epoch_base;
+static int64_t s_epoch_at_us;
+static int32_t s_tz_min;
+static bool s_has_epoch;
+static int s_shown_minute = -1;
+
 static void on_state(const pet_status_t *st)
 {
     s_status = *st;
     s_dirty = true;
     pet_guard_activity();
+
+    if (st->epoch > 0) {
+        s_epoch_base = st->epoch;
+        s_epoch_at_us = esp_timer_get_time();
+        s_tz_min = st->tz_min;
+        s_has_epoch = true;
+    }
+}
+
+/* 分钟变了才重绘顶栏，避免每轮循环都动 LVGL */
+static void ui_update_time(void)
+{
+    char buf[8];
+    int64_t now_s;
+    int minute;
+
+    if (!s_has_epoch) {
+        return;
+    }
+
+    now_s = s_epoch_base + (esp_timer_get_time() - s_epoch_at_us) / 1000000 +
+            (int64_t)s_tz_min * 60;
+    if (now_s < 0) {
+        now_s = 0;
+    }
+    minute = (int)((now_s / 60) % 1440);
+    if (minute == s_shown_minute) {
+        return;
+    }
+    s_shown_minute = minute;
+    snprintf(buf, sizeof(buf), "%02d:%02d", minute / 60, minute % 60);
+
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_set_time(buf);
+        Lvgl_unlock();
+    }
 }
 
 static void on_frame(const uint8_t *rgb565)
@@ -207,6 +250,8 @@ extern "C" void app_main(void)
             s_status.connected = false;
             ui_update();
         }
+
+        ui_update_time();
 
         pet_action_t action = pet_link_action();
         if (action != shown_action) {

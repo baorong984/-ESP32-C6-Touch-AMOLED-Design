@@ -216,16 +216,16 @@ def handle_glyph_req(link, glyphs, chars, base_line):
 STATES = [
     {"v": PROTO, "type": "state", "action": "running", "label": "Qoder · 进行中",
      "counts": {"error": 0, "running": 2, "waiting": 1, "done": 5},
-     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000000},
+     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000000, "tz": 480},
     {"v": PROTO, "type": "state", "action": "waiting", "label": "Qoder · 待操作",
      "counts": {"error": 0, "running": 0, "waiting": 3, "done": 5},
-     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000003},
+     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000003, "tz": 480},
     {"v": PROTO, "type": "state", "action": "failed", "label": "Qoder · 异常",
      "counts": {"error": 1, "running": 0, "waiting": 0, "done": 6},
-     "services": {"up": 2, "total": 3, "ok": False}, "epoch": 1700000006},
+     "services": {"up": 2, "total": 3, "ok": False}, "epoch": 1700000006, "tz": 480},
     {"v": PROTO, "type": "state", "action": "idle", "label": "Qoder · 已结束",
      "counts": {"error": 0, "running": 0, "waiting": 0, "done": 7},
-     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000009},
+     "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000009, "tz": 480},
 ]
 
 

@@ -289,6 +289,9 @@ static void handle_state(const cJSON *root)
         st.services_ok = json_is_true(services, "ok");
     }
 
+    st.epoch = (int64_t)json_u32(root, "epoch");
+    st.tz_min = json_i32(root, "tz");
+
     pet_action_t action;
     const cJSON *action_item = cJSON_GetObjectItemCaseSensitive(root, "action");
     if (cJSON_IsString(action_item) && action_item->valuestring &&
