@@ -79,6 +79,9 @@ void pet_ui_toast(const char *text);
 /* 息屏遮罩：true 显示全黑可点击唤醒层，false 撤掉 */
 void pet_ui_set_screen_off(bool on);
 
+/* 顶栏电池图标+百分比：pct 0..100，0xFF 表示无电池数据显示 "--" */
+void pet_ui_set_battery(uint8_t pct, bool charging);
+
 /* 皮肤表（换肤轮换用），idx ∈ [0, pet_ui_skin_count()) */
 int pet_ui_skin_count(void);
 const char *pet_ui_skin_at(int idx);

@@ -17,6 +17,7 @@
 #include "pet_link.h"
 #include "pet_ui.h"
 #include "power_bsp.h"
+#include "qmi8658.h"
 #include "user_config.h"
 
 static const char *TAG = "main";
@@ -242,6 +243,7 @@ extern "C" void app_main(void)
 
     watchdog_setup();
     boot_button_init();
+    qmi8658_init(&user_i2cbus);
 
     /* 哨兵初值：保证首轮无条件 set_action，否则无主机时 idle 动画永远不启动 */
     pet_action_t shown_action = (pet_action_t)0xFF;
@@ -250,6 +252,9 @@ extern "C" void app_main(void)
     uint32_t atlas_seq = pet_link_atlas_seq();
     uint32_t glyph_seq = pet_link_glyph_seq();
     TickType_t last_pek = 0;
+    /* 初值回拨一个周期，保证开机立刻读一次电量 */
+    TickType_t last_batt = xTaskGetTickCount() - pdMS_TO_TICKS(30000);
+    TickType_t last_imu = 0;
 
     while (1) {
         pet_link_poll(POLL_TIMEOUT_MS);
@@ -272,6 +277,32 @@ extern "C" void app_main(void)
                     do_menu_act(s_screen_off ? PET_UI_ACT_WAKE : PET_UI_ACT_SCREEN_OFF);
                     Lvgl_unlock();
                 }
+            }
+        }
+
+        /* 摇一摇：50ms 轮询加速度，摇动触发跳一下（息屏时顺带唤醒） */
+        if (xTaskGetTickCount() - last_imu >= pdMS_TO_TICKS(50)) {
+            last_imu = xTaskGetTickCount();
+            if (qmi8658_shake_event()) {
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    if (s_screen_off) {
+                        do_menu_act(PET_UI_ACT_WAKE);
+                    }
+                    pet_anim_play_temp("jumping");
+                    pet_ui_toast("Shake!");
+                    Lvgl_unlock();
+                }
+            }
+        }
+
+        /* 每 30s 刷一次顶栏电量 */
+        if (xTaskGetTickCount() - last_batt >= pdMS_TO_TICKS(30000)) {
+            last_batt = xTaskGetTickCount();
+            uint8_t pct = Axp2101_GetBatteryPercent();
+            bool charging = Axp2101_IsCharging();
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_battery(pct, charging);
+                Lvgl_unlock();
             }
         }
 

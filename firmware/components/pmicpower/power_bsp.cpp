@@ -124,6 +124,35 @@ void Axp2101_SetAldo3(uint8_t vol) {
     }
 }
 
+uint8_t Axp2101_GetBatteryPercent(void) {
+    /* AXP2101 库仑计未校准不可信，用电池电压分段线性折算 LiPo 典型曲线 */
+    static const uint16_t kMv[8]  = {3300, 3500, 3650, 3800, 3950, 4070, 4150, 4200};
+    static const uint8_t  kPct[8] = {0,    10,   25,   45,   70,   85,   95,   100};
+
+    uint16_t mv = axp2101.getBattVoltage();
+    if (mv == 0) {
+        return 0xFF; /* 电压读数为 0：电池未接 */
+    }
+    if (mv <= kMv[0]) {
+        return 0;
+    }
+    if (mv >= kMv[7]) {
+        return 100;
+    }
+    for (int i = 1; i < 8; i++) {
+        if (mv <= kMv[i]) {
+            return kPct[i - 1] +
+                   (uint8_t)((uint32_t)(mv - kMv[i - 1]) * (kPct[i] - kPct[i - 1]) /
+                             (kMv[i] - kMv[i - 1]));
+        }
+    }
+    return 100;
+}
+
+bool Axp2101_IsCharging(void) {
+    return axp2101.isCharging();
+}
+
 bool Axp2101_PekShortPressed(void) {
     uint64_t st = axp2101.getIrqStatus();
     if (st & XPOWERS_AXP2101_PKEY_SHORT_IRQ) {

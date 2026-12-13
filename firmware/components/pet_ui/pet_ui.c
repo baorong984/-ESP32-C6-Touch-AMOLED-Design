@@ -25,6 +25,20 @@ static const char *const kDisconnected = "未连接";
 static lv_obj_t *bar_label;
 static lv_obj_t *svc_label;
 static lv_obj_t *svc_dot;
+static lv_obj_t *batt_body;
+static lv_obj_t *batt_fill;
+static lv_obj_t *batt_cap;
+static lv_obj_t *batt_text;
+
+/* 顶栏右侧电池组：图形图标（不占字库）+ Montserrat_14 数字 */
+#define BATT_X 408
+#define BATT_Y (BAR_TEXT_Y + 4)
+#define BATT_W 22
+#define BATT_H 12
+#define BATT_FILL_W 20 /* body 边框内的净宽 */
+#define BATT_TEXT_X 436
+#define BATT_TEXT_W 38
+#define COLOR_BATT_CHG 0x3B82F6
 static lv_obj_t *pet_img;
 static lv_obj_t *col_title[COL_COUNT];
 static lv_obj_t *col_value[COL_COUNT];
@@ -505,21 +519,55 @@ void pet_ui_init(void)
     lv_obj_set_pos(ui_root, 0, 0);
     lv_obj_clear_flag(ui_root, LV_OBJ_FLAG_SCROLLABLE);
 
-    bar_label = make_label(ui_root, 16, BAR_TEXT_Y, 280, COLOR_TEXT);
+    bar_label = make_label(ui_root, 16, BAR_TEXT_Y, 264, COLOR_TEXT);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_label_set_text(bar_label, "--");
 
-    svc_label = make_label(ui_root, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
+    svc_label = make_label(ui_root, 284, BAR_TEXT_Y, 104, COLOR_TEXT);
     lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_label_set_text(svc_label, "--/--");
 
     svc_dot = lv_obj_create(ui_root);
     lv_obj_remove_style_all(svc_dot);
     lv_obj_set_size(svc_dot, 10, 10);
-    lv_obj_set_pos(svc_dot, 446, BAR_TEXT_Y + 5);
+    lv_obj_set_pos(svc_dot, 394, BAR_TEXT_Y + 5);
     lv_obj_set_style_radius(svc_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(svc_dot, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
+
+    batt_body = lv_obj_create(ui_root);
+    lv_obj_remove_style_all(batt_body);
+    lv_obj_set_size(batt_body, BATT_W, BATT_H);
+    lv_obj_set_pos(batt_body, BATT_X, BATT_Y);
+    lv_obj_set_style_radius(batt_body, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_width(batt_body, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(batt_body, lv_color_hex(COLOR_TEXT),
+                                  LV_PART_MAIN);
+    lv_obj_set_style_border_opa(batt_body, LV_OPA_COVER, LV_PART_MAIN);
+
+    batt_fill = lv_obj_create(batt_body);
+    lv_obj_remove_style_all(batt_fill);
+    lv_obj_set_size(batt_fill, 0, BATT_H - 2);
+    lv_obj_set_pos(batt_fill, 0, 0);
+    lv_obj_set_style_bg_opa(batt_fill, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(batt_fill, lv_color_hex(COLOR_MUTED),
+                              LV_PART_MAIN);
+
+    batt_cap = lv_obj_create(ui_root);
+    lv_obj_remove_style_all(batt_cap);
+    lv_obj_set_size(batt_cap, 2, 6);
+    lv_obj_set_pos(batt_cap, BATT_X + BATT_W, BATT_Y + (BATT_H - 6) / 2);
+    lv_obj_set_style_bg_opa(batt_cap, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(batt_cap, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+
+    batt_text = lv_label_create(ui_root);
+    lv_obj_set_pos(batt_text, BATT_TEXT_X, BAR_TEXT_Y + 4);
+    lv_obj_set_width(batt_text, BATT_TEXT_W);
+    lv_obj_set_style_text_align(batt_text, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(batt_text, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(batt_text, lv_color_hex(COLOR_MUTED),
+                                LV_PART_MAIN);
+    lv_label_set_text(batt_text, "--");
 
     pet_img = lv_image_create(ui_root);
     lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
@@ -628,6 +676,34 @@ void pet_ui_set_status(const pet_status_t *st)
         snprintf(buf, sizeof(buf), "%u", st->counts[i]);
         lv_label_set_text(col_value[i], buf);
     }
+}
+
+void pet_ui_set_battery(uint8_t pct, bool charging)
+{
+    char buf[8];
+    lv_color_t c;
+
+    if (pct == 0xFF) {
+        lv_label_set_text(batt_text, "--");
+        lv_obj_set_style_text_color(batt_text, lv_color_hex(COLOR_MUTED),
+                                    LV_PART_MAIN);
+        lv_obj_set_width(batt_fill, 0);
+        return;
+    }
+    if (charging) {
+        c = lv_color_hex(COLOR_BATT_CHG);
+    } else if (pct <= 20) {
+        c = lv_color_hex(COLOR_ERROR);
+    } else if (pct <= 40) {
+        c = lv_color_hex(COLOR_WAITING);
+    } else {
+        c = lv_color_hex(COLOR_RUNNING);
+    }
+    snprintf(buf, sizeof(buf), "%u%%", pct);
+    lv_label_set_text(batt_text, buf);
+    lv_obj_set_style_text_color(batt_text, c, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(batt_fill, c, LV_PART_MAIN);
+    lv_obj_set_width(batt_fill, (uint32_t)pct * BATT_FILL_W / 100);
 }
 
 void pet_ui_show_frame(const uint8_t *rgb565)
