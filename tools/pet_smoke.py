@@ -28,7 +28,9 @@ PROTO = 1
 CHUNK = 4096
 PET_W, PET_H = 192, 208
 GLYPH_SIZE = 24
-FONT_CANDIDATES = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf"]
+FONT_CANDIDATES = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf",
+                   "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                   "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"]
 
 
 def crc32(data):
@@ -156,9 +158,9 @@ def upload_atlas(link, pet):
 
 
 class GlyphServer:
-    def __init__(self):
-        path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
-        if not path:
+    def __init__(self, font_path=None):
+        path = font_path or next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
+        if not path or not os.path.exists(path):
             raise SystemExit("找不到中文字体，请用 --font 指定 ttf/ttc 路径")
         self.font = ImageFont.truetype(path, GLYPH_SIZE)
         self.cache = {}
@@ -218,6 +220,7 @@ def main():
     ap.add_argument("--pet", default="smoke")
     ap.add_argument("--interval", type=float, default=3.0)
     ap.add_argument("--rounds", type=int, default=0, help="发送多少轮状态后退出，0 为持续")
+    ap.add_argument("--font", help="渲染字形用的中文 ttf/ttc 路径，缺省自动探测")
     args = ap.parse_args()
 
     link = Link(args.port, args.baud)
@@ -230,7 +233,7 @@ def main():
     print("设备 ready:", ready)
 
     base_line = ready.get("font", {}).get("base_line", 4)
-    glyphs = GlyphServer()
+    glyphs = GlyphServer(args.font)
 
     if args.atlas:
         if not upload_atlas(link, args.pet):

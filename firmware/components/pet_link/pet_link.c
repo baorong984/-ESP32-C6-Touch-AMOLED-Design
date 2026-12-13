@@ -17,7 +17,7 @@ static const char *TAG = "pet_link";
 
 #define RX_RING_SIZE 8192
 #define TX_RING_SIZE 1024
-#define LINE_MAX 512
+#define LINE_MAX 2560 /* 需容纳最坏情况 glyph.begin：PET_FONT_GLYPH_MAX(32) 个条目约 2.2KB */
 #define READ_CHUNK 256
 #define SEND_TIMEOUT_MS 50
 #define CHUNK_TIMEOUT_US 2000000
