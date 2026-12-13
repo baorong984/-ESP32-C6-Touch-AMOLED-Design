@@ -14,6 +14,9 @@ static const char *TAG = "pet_anim";
 static uint8_t s_buf[2][FRAME_BYTES];
 static uint8_t s_front;
 static const pet_atlas_action_t *s_action;
+static const pet_atlas_action_t *s_base;
+static const char *s_temp_req;
+static bool s_temp;
 static pet_anim_frame_cb_t s_cb;
 static uint16_t s_frame_idx;
 static int64_t s_next_due_us;
@@ -25,6 +28,9 @@ void pet_anim_init(pet_anim_frame_cb_t cb)
 
     s_cb = cb;
     s_action = NULL;
+    s_base = NULL;
+    s_temp_req = NULL;
+    s_temp = false;
     s_frame_idx = 0;
     s_next_due_us = 0;
     s_front = 0;
@@ -58,10 +64,15 @@ void pet_anim_set_action(const char *name)
         }
     }
 
+    s_temp_req = NULL;
+    s_temp = false;
+
     if (action == s_action) {
+        s_base = action;
         return;
     }
 
+    s_base = action;
     s_action = action;
     s_frame_idx = 0;
     s_next_due_us = 0;
@@ -71,9 +82,31 @@ void pet_anim_set_action(const char *name)
     }
 }
 
+void pet_anim_play_temp(const char *name)
+{
+    s_temp_req = name;
+}
+
 void pet_anim_tick(void)
 {
-    if (!s_ready || !s_action || s_action->count == 0) {
+    if (!s_ready) {
+        return;
+    }
+
+    /* 处理其他任务投递的临时动作请求 */
+    const char *req = s_temp_req;
+    if (req) {
+        s_temp_req = NULL;
+        const pet_atlas_action_t *action = pet_atlas_find_action(req);
+        if (action && action != s_action) {
+            s_action = action;
+            s_temp = true;
+            s_frame_idx = 0;
+            s_next_due_us = 0;
+        }
+    }
+
+    if (!s_action || s_action->count == 0) {
         return;
     }
 
@@ -92,7 +125,16 @@ void pet_anim_tick(void)
     }
 
     s_front = back;
-    s_frame_idx = (uint16_t)((s_frame_idx + 1) % s_action->count);
+    uint16_t next = (uint16_t)(s_frame_idx + 1);
+    if (next >= s_action->count) {
+        if (s_temp) {
+            /* 一次性动作播完一轮，回到基础动作 */
+            s_action = s_base;
+            s_temp = false;
+        }
+        next = 0;
+    }
+    s_frame_idx = next;
 
     uint32_t fps = s_action->fps ? s_action->fps : DEFAULT_FPS;
     s_next_due_us = now + (int64_t)(1000000 / fps);

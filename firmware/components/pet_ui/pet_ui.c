@@ -1,6 +1,7 @@
 #include "pet_ui.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "pet_font.h"
 
@@ -30,6 +31,450 @@ static lv_obj_t *col_value[COL_COUNT];
 
 static lv_image_dsc_t frame_dsc;
 
+static void (*s_click_cb)(void);
+
+/* 防烧屏：主界面整体套根容器，周期性做 ±6px 像素位移 */
+static lv_obj_t *ui_root;
+static uint8_t s_shift_idx;
+
+/* 覆盖各方向的偏移循环（首项回中） */
+static const int8_t kShiftOffsets[][2] = {
+    {0, 0},   {6, 4},  {-6, 4},  {4, -6},
+    {-4, -6}, {6, -2}, {-6, -2}, {2, 6},
+    {-2, 6},  {0, -6}, {6, 0},   {-6, 0},
+};
+#define SHIFT_COUNT ((int)(sizeof(kShiftOffsets) / sizeof(kShiftOffsets[0])))
+#define SHIFT_PERIOD_MS 30000
+
+static void shift_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    s_shift_idx = (uint8_t)((s_shift_idx + 1) % SHIFT_COUNT);
+    lv_obj_set_x(ui_root, kShiftOffsets[s_shift_idx][0]);
+    lv_obj_set_y(ui_root, kShiftOffsets[s_shift_idx][1]);
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, int x, int y, int w, uint32_t hex);
+
+/* ---------------- 顶栏下拉菜单 / 皮肤切换 ---------------- */
+
+/* 与主机 tools/skins 目录下的皮肤 bin 文件名一一对应 */
+static const char *const kSkins[] = {
+    "bamboo", "baodi", "cyber", "deepseek", "diva", "doubao", "gemini",
+    "gpt", "grok", "kimi", "mecha", "qingli", "qwen", "tangyuan", "whale",
+    "whale-refined", "xiaohuang",
+};
+#define SKIN_COUNT (sizeof(kSkins) / sizeof(kSkins[0]))
+
+/* 文案设计约束：全量唯一汉字码点必须 ≤ PET_FONT_GLYPH_MAX(32)，
+ * 否则字形缓存溢出导致每帧状态都触发重传循环。
+ * 新增文案优先复用主界面已有字（异常进行中待操作已结束服务未连接）或 ASCII */
+static const char *const kMenuSettings = "设置";
+static const char *const kSkinsTitle = "皮肤";
+static const char *const kBack = "Back";
+static const char *const kNoHost = "未连接";
+static const char *const kPushing = "同步中";
+static const char *const kSwitched = "OK";
+static const char *const kTileFed = "投喂";
+static const char *const kTileBright = "亮度";
+static const char *const kTileOff = "息屏";
+static const char *const kTileSync = "同步";
+static const char *const kTileSkin = "换肤";
+
+/* 九宫格磁贴：文案与 pet_ui.h 的 PET_UI_ACT_* 顺序一致（0 号进设置页） */
+static const char *const kTiles[6] = {
+    kMenuSettings, kTileFed, kTileBright, kTileOff, kTileSync, kTileSkin,
+};
+#define TILE_ACT_COUNT 6
+
+static const char *const kMenuStrings[] = {
+    kMenuSettings, kSkinsTitle, kPushing, kTileFed,
+    kTileBright,   kTileOff,    kTileSync, kTileSkin,
+};
+#define MENU_STR_COUNT (sizeof(kMenuStrings) / sizeof(kMenuStrings[0]))
+
+#define COLOR_PANEL 0x14141C
+#define COLOR_BTN 0x22222E
+#define COLOR_HANDLE 0x3A3A46
+
+/* 安卓通知栏风格：面板高度、遮罩最大透明度、九宫格圆形磁贴 */
+#define SHADE_H 400
+#define SHADE_SCRIM_OPA 150
+#define TILE_D 88 /* 圆形磁贴直径 */
+#define TILE_COLS 3
+#define TILE_ROWS 3
+#define TILE_MX 54 /* (480 - 3*88) / 4 */
+#define TILE_MY 28
+#define TILE_Y0 56
+
+static const lv_font_t *s_font;
+static lv_obj_t *pull_strip;
+static lv_obj_t *scrim;
+static lv_obj_t *shade;
+static int32_t s_shade_px; /* 面板当前露出高度 0..SHADE_H */
+static bool s_shade_drag;
+static int32_t s_drag_y0;
+static int32_t s_drag_px0;
+static lv_obj_t *settings_layer;
+static lv_obj_t *status_label;
+static lv_obj_t *skin_btn[SKIN_COUNT];
+static char s_current_pet[32];
+static char s_pending_skin[32];
+static bool s_host_connected;
+static void (*s_skin_cb)(const char *);
+static void (*s_menu_cb)(int act);
+static lv_obj_t *toast_lbl;
+static lv_obj_t *off_layer;
+static int32_t s_press_y;
+static bool s_press_tracking;
+
+static void settings_open(void);
+
+static void apply_font(lv_obj_t *obj)
+{
+    if (s_font) {
+        lv_obj_set_style_text_font(obj, s_font, LV_PART_MAIN);
+    }
+}
+
+static lv_obj_t *make_button(lv_obj_t *parent, int w, int h)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(COLOR_BTN), LV_PART_MAIN);
+    lv_obj_set_style_radius(btn, 10, LV_PART_MAIN);
+    lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(btn, 0, LV_PART_MAIN);
+    return btn;
+}
+
+static lv_obj_t *button_label(lv_obj_t *btn, const char *text, uint32_t hex)
+{
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(hex), LV_PART_MAIN);
+    apply_font(lbl);
+    return lbl;
+}
+
+static void shade_apply(void)
+{
+    lv_obj_set_y(shade, s_shade_px - SHADE_H);
+    lv_obj_set_style_bg_opa(scrim,
+                            (lv_opa_t)(SHADE_SCRIM_OPA * s_shade_px / SHADE_H),
+                            LV_PART_MAIN);
+    if (s_shade_px > 0) {
+        lv_obj_remove_flag(scrim, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(shade, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void shade_anim_exec(void *var, int32_t v)
+{
+    (void)var;
+    s_shade_px = v;
+    shade_apply();
+}
+
+static void shade_anim_done(lv_anim_t *a)
+{
+    (void)a;
+    if (s_shade_px == 0) {
+        lv_obj_add_flag(scrim, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void shade_slide_to(int32_t target)
+{
+    lv_anim_t a;
+
+    if (target == s_shade_px) {
+        return;
+    }
+    lv_anim_delete(shade, NULL);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, shade);
+    lv_anim_set_exec_cb(&a, shade_anim_exec);
+    lv_anim_set_values(&a, s_shade_px, target);
+    lv_anim_set_duration(&a, 220);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, shade_anim_done);
+    lv_anim_start(&a);
+}
+
+/* 面板空白区按住上滑收起（跟手 + 松手吸附） */
+static void shade_press_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_event_get_indev(e);
+    lv_point_t p;
+
+    if (code == LV_EVENT_PRESSED && indev) {
+        lv_anim_delete(shade, NULL);
+        lv_indev_get_point(indev, &p);
+        s_drag_y0 = p.y;
+        s_drag_px0 = s_shade_px;
+        s_shade_drag = true;
+    } else if (code == LV_EVENT_PRESSING && s_shade_drag && indev) {
+        lv_indev_get_point(indev, &p);
+        s_shade_px = s_drag_px0 + (p.y - s_drag_y0);
+        if (s_shade_px < 0) {
+            s_shade_px = 0;
+        } else if (s_shade_px > SHADE_H) {
+            s_shade_px = SHADE_H;
+        }
+        shade_apply();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_shade_drag = false;
+        if (s_shade_px * 5 < SHADE_H * 3) {
+            shade_slide_to(0);
+        } else {
+            shade_slide_to(SHADE_H);
+        }
+    }
+}
+
+static void shade_scrim_click_cb(lv_event_t *e)
+{
+    (void)e;
+    shade_slide_to(0);
+}
+
+static void shade_tile_click_cb(lv_event_t *e)
+{
+    int act = (int)(intptr_t)lv_event_get_user_data(e);
+
+    if (act == PET_UI_ACT_SETTINGS) {
+        shade_slide_to(0);
+        settings_open();
+        return;
+    }
+    /* 其余动作交给 main；除唤醒外都先收起面板 */
+    if (act != PET_UI_ACT_WAKE) {
+        shade_slide_to(0);
+    }
+    if (s_menu_cb) {
+        s_menu_cb(act);
+    }
+}
+
+static void shade_ensure(void)
+{
+    lv_obj_t *tile;
+    lv_obj_t *lbl;
+    lv_obj_t *handle;
+
+    if (shade) {
+        return;
+    }
+
+    scrim = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(scrim);
+    lv_obj_set_size(scrim, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+    lv_obj_set_pos(scrim, 0, 0);
+    lv_obj_set_style_bg_color(scrim, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(scrim, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_add_flag(scrim, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(scrim, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(scrim, shade_scrim_click_cb, LV_EVENT_CLICKED, NULL);
+
+    shade = lv_obj_create(scrim);
+    lv_obj_remove_style_all(shade);
+    lv_obj_set_size(shade, PET_UI_SCREEN_W, SHADE_H);
+    lv_obj_set_pos(shade, 0, -SHADE_H);
+    lv_obj_set_style_bg_color(shade, lv_color_hex(COLOR_PANEL), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(shade, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(shade, 22, LV_PART_MAIN);
+    lv_obj_set_style_clip_corner(shade, true, LV_PART_MAIN);
+    lv_obj_add_flag(shade, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(shade, shade_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(shade, shade_press_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(shade, shade_press_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(shade, shade_press_cb, LV_EVENT_PRESS_LOST, NULL);
+
+    /* 九宫格圆形磁贴：前 6 格有功能，其余占位（省字：面板不再放标题） */
+    for (int i = 0; i < TILE_COLS * TILE_ROWS; i++) {
+        int row = i / TILE_COLS;
+        int col = i % TILE_COLS;
+        lv_obj_t *tile = lv_button_create(shade);
+        lv_obj_set_size(tile, TILE_D, TILE_D);
+        lv_obj_set_pos(tile, TILE_MX + col * (TILE_D + TILE_MX),
+                       TILE_Y0 + row * (TILE_D + TILE_MY));
+        lv_obj_set_style_radius(tile, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_border_width(tile, 0, LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(tile, 0, LV_PART_MAIN);
+
+        if (i < TILE_ACT_COUNT) {
+            lv_obj_set_style_bg_color(tile, lv_color_hex(0x1E3A2F),
+                                      LV_PART_MAIN);
+            lbl = lv_label_create(tile);
+            lv_label_set_text(lbl, kTiles[i]);
+            lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_RUNNING),
+                                        LV_PART_MAIN);
+            lv_obj_center(lbl);
+            apply_font(lbl);
+            lv_obj_add_event_cb(tile, shade_tile_click_cb, LV_EVENT_CLICKED,
+                                (void *)(uintptr_t)i);
+        } else {
+            lv_obj_set_style_bg_color(tile, lv_color_hex(COLOR_BTN),
+                                      LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(tile, LV_OPA_40, LV_PART_MAIN);
+            lv_obj_clear_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+        }
+    }
+
+    handle = lv_obj_create(shade);
+    lv_obj_remove_style_all(handle);
+    lv_obj_set_size(handle, 90, 6);
+    lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, -12);
+    lv_obj_set_style_bg_color(handle, lv_color_hex(COLOR_HANDLE), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(handle, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+}
+
+static void settings_close_cb(lv_event_t *e)
+{
+    (void)e;
+    if (settings_layer) {
+        lv_obj_delete(settings_layer);
+        settings_layer = NULL;
+        status_label = NULL;
+        memset(skin_btn, 0, sizeof(skin_btn));
+    }
+}
+
+static void skin_click_cb(lv_event_t *e)
+{
+    size_t idx = (size_t)(uintptr_t)lv_event_get_user_data(e);
+    const char *id = kSkins[idx];
+
+    if (!s_host_connected) {
+        if (status_label) {
+            lv_label_set_text(status_label, kNoHost);
+        }
+        return;
+    }
+    /* 推送进行中（含已点选未 commit）不重复入队 */
+    if (s_pending_skin[0] || strcmp(id, s_current_pet) == 0) {
+        return;
+    }
+    snprintf(s_pending_skin, sizeof(s_pending_skin), "%s", id);
+    if (status_label) {
+        lv_label_set_text(status_label, kPushing);
+    }
+    if (s_skin_cb) {
+        s_skin_cb(id);
+    }
+}
+
+static void refresh_skin_btn(size_t i)
+{
+    bool cur = strcmp(kSkins[i], s_current_pet) == 0;
+    lv_obj_t *lbl;
+
+    if (!skin_btn[i]) {
+        return;
+    }
+    lbl = lv_obj_get_child(skin_btn[i], 0);
+    lv_obj_set_style_text_color(
+        lbl, lv_color_hex(cur ? COLOR_RUNNING : COLOR_TEXT), LV_PART_MAIN);
+}
+
+static void settings_open(void)
+{
+    lv_obj_t *list;
+    lv_obj_t *btn;
+    lv_obj_t *lbl;
+    size_t i;
+
+    if (settings_layer) {
+        return;
+    }
+    /* 重新进入设置页视为新一轮，清掉可能卡住的推送标记 */
+    s_pending_skin[0] = '\0';
+    settings_layer = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(settings_layer);
+    lv_obj_set_size(settings_layer, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+    lv_obj_set_style_bg_color(settings_layer, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(settings_layer, LV_OPA_COVER, LV_PART_MAIN);
+
+    btn = make_button(settings_layer, 96, 40);
+    lv_obj_set_pos(btn, 12, 10);
+    button_label(btn, kBack, COLOR_TEXT);
+    lv_obj_add_event_cb(btn, settings_close_cb, LV_EVENT_CLICKED, NULL);
+
+    lbl = make_label(settings_layer, 120, 18, 240, COLOR_TEXT);
+    lv_label_set_text(lbl, kSkinsTitle);
+    apply_font(lbl);
+
+    list = lv_obj_create(settings_layer);
+    lv_obj_remove_style_all(list);
+    lv_obj_set_pos(list, 0, 60);
+    lv_obj_set_size(list, PET_UI_SCREEN_W, 356);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(list, 6, LV_PART_MAIN);
+    lv_obj_set_style_pad_hor(list, 12, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, LV_PART_MAIN);
+
+    for (i = 0; i < SKIN_COUNT; i++) {
+        skin_btn[i] = make_button(list, 444, 52);
+        lbl = button_label(skin_btn[i], kSkins[i], COLOR_TEXT);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 16, 0);
+        lv_obj_add_event_cb(skin_btn[i], skin_click_cb, LV_EVENT_CLICKED,
+                            (void *)(uintptr_t)i);
+        refresh_skin_btn(i);
+    }
+
+    status_label = make_label(settings_layer, 0, 428, PET_UI_SCREEN_W,
+                              COLOR_MUTED);
+    apply_font(status_label);
+    if (!s_host_connected) {
+        lv_label_set_text(status_label, kNoHost);
+    }
+}
+
+static void pull_event_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    lv_indev_t *indev = lv_event_get_indev(e);
+    lv_point_t p;
+
+    if (code == LV_EVENT_PRESSED && indev) {
+        shade_ensure();
+        lv_anim_delete(shade, NULL);
+        lv_indev_get_point(indev, &p);
+        s_press_y = p.y;
+        s_press_tracking = true;
+    } else if (code == LV_EVENT_PRESSING && s_press_tracking && indev) {
+        lv_indev_get_point(indev, &p);
+        /* 面板跟手：露出高度 = 下拉位移 */
+        s_shade_px = p.y - s_press_y;
+        if (s_shade_px < 0) {
+            s_shade_px = 0;
+        } else if (s_shade_px > SHADE_H) {
+            s_shade_px = SHADE_H;
+        }
+        shade_apply();
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_press_tracking = false;
+        if (s_shade_px > 0) {
+            shade_slide_to(s_shade_px * 5 > SHADE_H * 2 ? SHADE_H : 0);
+        }
+    }
+}
+
+static void pet_img_event_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_click_cb) {
+        s_click_cb();
+    }
+}
+
 static lv_color_t col_color(int i)
 {
     static const uint32_t hex[COL_COUNT] = {
@@ -54,15 +499,21 @@ void pet_ui_init(void)
     lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    bar_label = make_label(scr, 16, BAR_TEXT_Y, 280, COLOR_TEXT);
+    ui_root = lv_obj_create(scr);
+    lv_obj_remove_style_all(ui_root);
+    lv_obj_set_size(ui_root, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+    lv_obj_set_pos(ui_root, 0, 0);
+    lv_obj_clear_flag(ui_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    bar_label = make_label(ui_root, 16, BAR_TEXT_Y, 280, COLOR_TEXT);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_label_set_text(bar_label, "--");
 
-    svc_label = make_label(scr, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
+    svc_label = make_label(ui_root, 300, BAR_TEXT_Y, 130, COLOR_TEXT);
     lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
     lv_label_set_text(svc_label, "--/--");
 
-    svc_dot = lv_obj_create(scr);
+    svc_dot = lv_obj_create(ui_root);
     lv_obj_remove_style_all(svc_dot);
     lv_obj_set_size(svc_dot, 10, 10);
     lv_obj_set_pos(svc_dot, 446, BAR_TEXT_Y + 5);
@@ -70,9 +521,19 @@ void pet_ui_init(void)
     lv_obj_set_style_bg_opa(svc_dot, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_MUTED), LV_PART_MAIN);
 
-    pet_img = lv_image_create(scr);
+    pet_img = lv_image_create(ui_root);
     lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
     lv_obj_add_flag(pet_img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(pet_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(pet_img, pet_img_event_cb, LV_EVENT_CLICKED, NULL);
+
+    /* 顶栏高度的透明手势条：按住下拉开菜单，不挡桌宠点击 */
+    pull_strip = lv_obj_create(ui_root);
+    lv_obj_remove_style_all(pull_strip);
+    lv_obj_set_size(pull_strip, PET_UI_SCREEN_W, PET_UI_BAR_H);
+    lv_obj_set_pos(pull_strip, 0, 0);
+    lv_obj_add_flag(pull_strip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(pull_strip, pull_event_cb, LV_EVENT_ALL, NULL);
 
     frame_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
     frame_dsc.header.w = PET_UI_PET_W;
@@ -81,18 +542,20 @@ void pet_ui_init(void)
     frame_dsc.data = NULL;
 
     for (int i = 0; i < COL_COUNT; i++) {
-        col_title[i] = make_label(scr, i * PET_UI_COL_W, GRID_TITLE_Y,
+        col_title[i] = make_label(ui_root, i * PET_UI_COL_W, GRID_TITLE_Y,
                                   PET_UI_COL_W, 0);
         lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
         lv_label_set_text(col_title[i], kTitles[i]);
 
-        col_value[i] = make_label(scr, i * PET_UI_COL_W, GRID_VALUE_Y,
+        col_value[i] = make_label(ui_root, i * PET_UI_COL_W, GRID_VALUE_Y,
                                   PET_UI_COL_W, 0);
         lv_obj_set_style_text_color(col_value[i], col_color(i), LV_PART_MAIN);
         lv_obj_set_style_text_font(col_value[i], &lv_font_montserrat_32,
                                    LV_PART_MAIN);
         lv_label_set_text(col_value[i], "0");
     }
+
+    lv_timer_create(shift_timer_cb, SHIFT_PERIOD_MS, NULL);
 }
 
 void pet_ui_set_font(const lv_font_t *font)
@@ -100,6 +563,7 @@ void pet_ui_set_font(const lv_font_t *font)
     if (!font) {
         return;
     }
+    s_font = font;
     lv_obj_set_style_text_font(bar_label, font, LV_PART_MAIN);
     lv_obj_set_style_text_font(svc_label, font, LV_PART_MAIN);
     for (int i = 0; i < COL_COUNT; i++) {
@@ -120,6 +584,9 @@ size_t pet_ui_fixed_codepoints(uint32_t *out, size_t max)
     if (n < max) {
         n += pet_font_utf8_decode(kDisconnected, out + n, max - n);
     }
+    for (int i = 0; i < (int)MENU_STR_COUNT && n < max; i++) {
+        n += pet_font_utf8_decode(kMenuStrings[i], out + n, max - n);
+    }
     return n;
 }
 
@@ -136,6 +603,7 @@ void pet_ui_set_status(const pet_status_t *st)
 {
     char buf[32];
 
+    s_host_connected = st->connected;
     if (st->connected) {
         lv_label_set_text(bar_label, st->label);
         lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
@@ -174,4 +642,115 @@ void pet_ui_clear_pet(void)
 {
     lv_obj_add_flag(pet_img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(pet_img);
+}
+
+void pet_ui_set_click_cb(void (*cb)(void))
+{
+    s_click_cb = cb;
+}
+
+void pet_ui_set_skin_select_cb(void (*cb)(const char *skin_id))
+{
+    s_skin_cb = cb;
+}
+
+void pet_ui_set_current_pet(const char *pet)
+{
+    snprintf(s_current_pet, sizeof(s_current_pet), "%s", pet ? pet : "");
+    if (s_pending_skin[0] && strcmp(s_pending_skin, s_current_pet) == 0) {
+        s_pending_skin[0] = '\0';
+        if (status_label) {
+            lv_label_set_text(status_label, kSwitched);
+        }
+    }
+    for (size_t i = 0; i < SKIN_COUNT; i++) {
+        refresh_skin_btn(i);
+    }
+}
+
+void pet_ui_set_menu_cb(void (*cb)(int act))
+{
+    s_menu_cb = cb;
+}
+
+static void toast_hide_timer_cb(lv_timer_t *t)
+{
+    lv_timer_delete(t);
+    if (toast_lbl) {
+        lv_obj_delete(toast_lbl);
+        toast_lbl = NULL;
+    }
+}
+
+void pet_ui_toast(const char *text)
+{
+    lv_obj_t *bg;
+
+    if (toast_lbl) {
+        lv_obj_delete(toast_lbl);
+        toast_lbl = NULL;
+    }
+    bg = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(bg);
+    lv_obj_set_size(bg, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(bg, lv_color_hex(COLOR_PANEL), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bg, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(bg, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(bg, 14, LV_PART_MAIN);
+    lv_obj_align(bg, LV_ALIGN_BOTTOM_MID, 0, -40);
+
+    lv_obj_t *lbl = lv_label_create(bg);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+    apply_font(lbl);
+    toast_lbl = bg;
+    lv_timer_create(toast_hide_timer_cb, 1600, NULL);
+}
+
+static void off_wake_click_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_menu_cb) {
+        s_menu_cb(PET_UI_ACT_WAKE);
+    }
+}
+
+void pet_ui_set_screen_off(bool on)
+{
+    if (on) {
+        if (!off_layer) {
+            off_layer = lv_obj_create(lv_screen_active());
+            lv_obj_remove_style_all(off_layer);
+            lv_obj_set_size(off_layer, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+            lv_obj_set_pos(off_layer, 0, 0);
+            lv_obj_set_style_bg_color(off_layer, lv_color_black(),
+                                      LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(off_layer, LV_OPA_COVER, LV_PART_MAIN);
+            lv_obj_add_flag(off_layer, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(off_layer, off_wake_click_cb, LV_EVENT_CLICKED,
+                                NULL);
+        }
+        lv_obj_clear_flag(off_layer, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(off_layer);
+    } else if (off_layer) {
+        lv_obj_add_flag(off_layer, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+int pet_ui_skin_count(void)
+{
+    return (int)SKIN_COUNT;
+}
+
+const char *pet_ui_skin_at(int idx)
+{
+    if (idx < 0 || idx >= (int)SKIN_COUNT) {
+        return "";
+    }
+    return kSkins[idx];
+}
+
+const char *pet_ui_current_pet(void)
+{
+    return s_current_pet;
 }

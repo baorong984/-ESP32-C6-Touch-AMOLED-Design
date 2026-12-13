@@ -23,6 +23,9 @@
 #define BSP_LCD_TOUCH_RST       (GPIO_NUM_11)
 #define BSP_LCD_TOUCH_INT       (GPIO_NUM_5)
 
+// BOOT 键（低电平有效，内部上拉）。PWR 键走 AXP2101 PEK，不占 GPIO。
+#define BSP_BUTTON_BOOT         (GPIO_NUM_9)
+
 // SD 卡与屏幕 QSPI 共用 GPIO0/1/2，屏幕点亮期间不可用，本工程不使用。
 #define BSP_SD_MOSI             (GPIO_NUM_1)
 #define BSP_SD_MISO             (GPIO_NUM_2)

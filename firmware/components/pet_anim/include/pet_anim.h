@@ -13,6 +13,9 @@ extern "C" {
 void pet_anim_init(pet_anim_frame_cb_t cb);
 bool pet_anim_ready(void);
 void pet_anim_set_action(const char *name);
+/* 请求播放一次性动作，播完一轮自动回到当前基础动作；
+   仅投递请求（name 需为常驻字符串），可在 LVGL 任务上下文调用 */
+void pet_anim_play_temp(const char *name);
 void pet_anim_tick(void);
 
 #ifdef __cplusplus

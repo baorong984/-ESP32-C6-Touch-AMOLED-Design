@@ -124,6 +124,15 @@ void Axp2101_SetAldo3(uint8_t vol) {
     }
 }
 
+bool Axp2101_PekShortPressed(void) {
+    uint64_t st = axp2101.getIrqStatus();
+    if (st & XPOWERS_AXP2101_PKEY_SHORT_IRQ) {
+        axp2101.clearIrqStatus();
+        return true;
+    }
+    return false;
+}
+
 void Axp2101_SetAldo2(uint8_t vol) {
     if(vol) {
         axp2101.enableALDO2();
