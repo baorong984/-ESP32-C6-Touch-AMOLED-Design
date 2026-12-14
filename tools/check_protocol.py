@@ -20,6 +20,7 @@ DEVICE = os.path.join(ROOT, "firmware", "components", "pet_link", "pet_link.c")
 HOST = os.path.join(ROOT, "tools", "pet_smoke.py")
 
 TYPE_RE = r"[a-z][a-z0-9.]*"
+TYPE_ACCESS = r'(?:\.get\(\s*"type"\s*\)|\[\s*"type"\s*\])'
 
 
 def read(path):
@@ -82,8 +83,15 @@ def device_fields(text):
 
 
 def host_types(text):
+    """主机侧类型：主动发送的字面量，以及按消息 type 字段分支处理的类型。
+
+    分支判断只认左操作数是消息里的 type 字段（`msg.get("type")` / `msg["type"]`）
+    或由它赋值的局部变量，否则 `name == "jumping"` 这类动作名比较会被误当成消息类型。
+    """
     sent = set(re.findall(r'"type":\s*"(%s)"' % TYPE_RE, text))
-    handled = set(re.findall(r'==\s*"(%s)"' % TYPE_RE, text))
+    handled = set(re.findall(r'%s\s*==\s*"(%s)"' % (TYPE_ACCESS, TYPE_RE), text))
+    for var in re.findall(r'(\w+)\s*=\s*\w+%s' % TYPE_ACCESS, text):
+        handled |= set(re.findall(r'\b%s\s*==\s*"(%s)"' % (var, TYPE_RE), text))
     return sent, handled
 
 

@@ -136,3 +136,25 @@ void DisplayPort::Set_Rotate(uint8_t Rotate) {
     }
     esp_lcd_panel_io_tx_param(io_handle, CMD, &rot,1);
 }
+
+void DisplayPort::Set_Madctl(uint8_t madctl) {
+    uint32_t CMD = 0x36;
+    CMD &= 0xFF;
+    CMD <<= 8;
+    CMD |= 0x02 << 24;
+    esp_lcd_panel_io_tx_param(io_handle, CMD, &madctl, 1);
+}
+
+void DisplayPort::Set_Flip180(bool flipped) {
+    /* 驱动不支持 swap_xy / mirror_y，只能直接写 MADCTL：
+       开机值 0x30（MV+ML），180° 再置 MY(0x80)+MX(0x40) → 0xF0。
+       屏是 480×480 正方形，翻转不改变缓冲尺寸；换向后必须整屏重绘（见 main.cpp）。 */
+    Set_Madctl(flipped ? 0xF0 : 0x30);
+
+    /* 触摸初始配置是 swap_xy=1 / mirror_x=0 / mirror_y=1；
+       180° 就是把两个镜像都取反，CST9217 无硬件翻转，走驱动的软件换算 */
+    if (ret_touch) {
+        esp_lcd_touch_set_mirror_x(ret_touch, flipped);
+        esp_lcd_touch_set_mirror_y(ret_touch, !flipped);
+    }
+}

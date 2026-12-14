@@ -123,6 +123,7 @@
 |---|---|---|
 | `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限 |
 | `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现缺字时，请求**固定文案 + 当前标签用到的全部中文字形**（不只缺的），因为 `glyph.begin` 会清空缓存；主机应整批下发 |
+| `skin.select` | `{"v":1,"type":"skin.select","pet":"bamboo"}` | 设备请求主机推送指定皮肤图集：顶栏下拉菜单 → 设置 → 点选皮肤，或"换肤"磁贴轮换到下一个皮肤时发送；未连接主机时设备只提示"未连接"、不发这条消息。主机应从皮肤目录取同名图集，按 `atlas.begin` / `atlas.chunk` / `atlas.commit` 整只下发；设备收到新图集后更新当前皮肤并结束"同步中"状态 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
 | `err` | `{"v":1,"type":"err","reason":"badjson"}` | 协议错误，`reason` 取值见下 |

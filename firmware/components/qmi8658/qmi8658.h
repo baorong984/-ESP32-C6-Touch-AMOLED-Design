@@ -19,6 +19,10 @@ bool qmi8658_ready(void);
  * 检测到摇动（偏离基线 >700mg）返回 true，自带 1.5s 冷却 */
 bool qmi8658_shake_event(void);
 
+/* 读一次三轴加速度（单位 mg，重力静止时合成模长约 1000）。
+ * 供屏幕方向判定用；未就绪或读失败返回 false */
+bool qmi8658_accel_mg(int16_t *x, int16_t *y, int16_t *z);
+
 #ifdef __cplusplus
 }
 #endif

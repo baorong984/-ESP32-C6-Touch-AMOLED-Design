@@ -32,6 +32,10 @@ public:
     void DisplayPort_TouchInit(void);
     void Set_Backlight(uint8_t brightness);
     void Set_Rotate(uint8_t Rotate);
+    /* 直接写 MADCTL(0x36)，用于逐个试探面板支持的方向组合 */
+    void Set_Madctl(uint8_t madctl);
+    /* 180° 翻转：面板 MADCTL 加 MY+MX，触摸同步翻转 X/Y */
+    void Set_Flip180(bool flipped);
 
     spi_host_device_t Get_SpiHost() { return spihost_; }
     esp_lcd_panel_handle_t Get_PanelHandle() { return panel_handle; }

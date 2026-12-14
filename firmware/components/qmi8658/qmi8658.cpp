@@ -97,11 +97,9 @@ bool qmi8658_ready(void)
     return s_ready;
 }
 
-bool qmi8658_shake_event(void)
+static bool read_raw(int16_t *x, int16_t *y, int16_t *z)
 {
     uint8_t raw[6];
-    int16_t x, y, z;
-    float mag;
 
     if (!s_ready) {
         return false;
@@ -109,9 +107,33 @@ bool qmi8658_shake_event(void)
     if (s_bus->i2c_read_buff(s_dev, QMI_REG_AX_L, raw, sizeof(raw)) != ESP_OK) {
         return false;
     }
-    x = (int16_t)((uint16_t)raw[1] << 8 | raw[0]);
-    y = (int16_t)((uint16_t)raw[3] << 8 | raw[2]);
-    z = (int16_t)((uint16_t)raw[5] << 8 | raw[4]);
+    *x = (int16_t)((uint16_t)raw[1] << 8 | raw[0]);
+    *y = (int16_t)((uint16_t)raw[3] << 8 | raw[2]);
+    *z = (int16_t)((uint16_t)raw[5] << 8 | raw[4]);
+    return true;
+}
+
+bool qmi8658_accel_mg(int16_t *x, int16_t *y, int16_t *z)
+{
+    int16_t rx, ry, rz;
+
+    if (!read_raw(&rx, &ry, &rz)) {
+        return false;
+    }
+    *x = (int16_t)(rx * 1000.0f / ACC_LSB_PER_G);
+    *y = (int16_t)(ry * 1000.0f / ACC_LSB_PER_G);
+    *z = (int16_t)(rz * 1000.0f / ACC_LSB_PER_G);
+    return true;
+}
+
+bool qmi8658_shake_event(void)
+{
+    int16_t x, y, z;
+    float mag;
+
+    if (!read_raw(&x, &y, &z)) {
+        return false;
+    }
     mag = sqrtf((float)x * x + (float)y * y + (float)z * z) * 1000.0f / ACC_LSB_PER_G;
 
     float delta = mag - s_grav_mg;

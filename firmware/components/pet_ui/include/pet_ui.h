@@ -93,10 +93,17 @@ enum {
     PET_UI_ACT_SYNC,
     PET_UI_ACT_SKIN_NEXT,
     PET_UI_ACT_WAKE,
+    PET_UI_ACT_ROTATE,
 };
 
 /* 磁贴点击回调（LVGL 任务上下文），act 取上面 PET_UI_ACT_* */
 void pet_ui_set_menu_cb(void (*cb)(int act));
+
+/* 自动旋转开关的磁贴配色（面板首次下拉前调用只记状态，不会崩） */
+void pet_ui_set_rotate_state(bool on);
+
+/* 整屏重绘：面板方向/镜像变化后调用，把所有像素按新方向重写一遍 */
+void pet_ui_redraw_all(void);
 
 /* 屏幕底部浮层提示（LVGL 任务上下文调用），1.6s 自动消失 */
 void pet_ui_toast(const char *text);

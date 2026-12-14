@@ -30,12 +30,29 @@ static const char *TAG = "main";
 #define POLL_TIMEOUT_MS 50
 #define WDT_TIMEOUT_MS 15000
 
+/* 自动旋转：新方向要稳定 1s 才切；平放或斜靠过陡时不判 */
+#define ROT_STABLE_MS 1000
+#define ROT_MIN_UP_MG 500
+/* 换向后等一帧再整屏重绘，给面板切换扫描方向留时间 */
+#define ROT_SETTLE_MS 20
+
 static I2cMasterBus user_i2cbus(BSP_I2C_SCL, BSP_I2C_SDA, BSP_I2C_NUM);
 static DisplayPort *user_display = nullptr;
 
 static pet_status_t s_status;
 static bool s_dirty;
 static volatile bool s_tap_pending;
+
+/* 手动亮度档位；guard 的自动亮度以它为上限，声明在 guard 回调之前 */
+static const uint8_t kBrightLevels[3] = {100, 60, 30};
+static int s_bl_idx;
+static volatile bool s_screen_off;
+
+/* 自动旋转：开关、当前朝向、待确认的新朝向及其起始时刻 */
+static bool s_auto_rotate = true;
+static bool s_flipped;
+static int s_pend_flip = -1;
+static int64_t s_pend_ms;
 
 /* 软件时钟：以主机给的 epoch 为基准，用 esp_timer 推算，不依赖 RTC */
 static int64_t s_epoch_base;
@@ -120,7 +137,13 @@ static void ui_apply_font(void)
 
 static void guard_set_brightness(uint8_t percent)
 {
-    user_display->Set_Backlight(percent);
+    uint8_t base = kBrightLevels[s_bl_idx];
+
+    /* 手动档位优先：活动态恢复用户档位，降亮态只在用户档位之下取低；
+       用户手动息屏期间不写亮度，否则 guard 会把背光重新点亮 */
+    if (!s_screen_off) {
+        user_display->Set_Backlight(percent < base ? percent : base);
+    }
 }
 
 static void guard_set_display_on(bool on)
@@ -135,6 +158,100 @@ static void guard_set_offset(int dx, int dy)
         Lvgl_unlock();
     }
 }
+
+/* 屏幕"上方"对应 IMU 的哪个轴、哪个方向：立正时该轴读数应约 -1000mg（重力朝下）。
+   真机实测不符就改这两项——轴选错改 ROT_UP_AXIS，方向反了把 ROT_UP_SIGN 取反。 */
+#define ROT_UP_AXIS 1 /* 0=x 1=y */
+#define ROT_UP_SIGN 1 /* +1：IMU 正轴 = 屏幕上方 */
+
+/* 返回 0=正放 1=倒置 -1=不判定（平放、斜靠过陡或数据不足） */
+static int rotate_want(int16_t ax, int16_t ay, int16_t az)
+{
+    int up = (ROT_UP_AXIS == 0 ? ax : ay) * ROT_UP_SIGN;
+    int up_abs = up < 0 ? -up : up;
+    int az_abs = az < 0 ? -az : az;
+
+    /* 重力主要落在屏幕法向（平放桌面，或斜靠超过约 45°）时方向没有意义，保持当前朝向 */
+    if (up_abs < ROT_MIN_UP_MG || up_abs <= az_abs) {
+        return -1;
+    }
+    return up > 0 ? 1 : 0;
+}
+
+static void apply_rotation(bool flipped)
+{
+    user_display->Set_Flip180(flipped);
+    s_flipped = flipped;
+}
+
+/* 面板换向只改 GRAM 的读写映射，屏上旧内容不会跟着转，而 LVGL 只重绘脏区，
+   翻转几次新旧内容就叠成花屏。所以每次换向都要整屏重绘，把所有像素按新方向重写。 */
+static void rotate_redraw(void)
+{
+    vTaskDelay(pdMS_TO_TICKS(ROT_SETTLE_MS));
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_redraw_all();
+        Lvgl_unlock();
+    }
+}
+
+static void rotate_poll(int16_t ax, int16_t ay, int16_t az)
+{
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    int want = s_auto_rotate ? rotate_want(ax, ay, az) : -1;
+
+    if (want < 0 || want == (int)s_flipped) {
+        s_pend_flip = -1;
+        return;
+    }
+    if (s_pend_flip != want) {
+        s_pend_flip = want;
+        s_pend_ms = now_ms;
+        return;
+    }
+    if (now_ms - s_pend_ms < ROT_STABLE_MS) {
+        return;
+    }
+    apply_rotation(want != 0);
+    s_pend_flip = -1;
+    ESP_LOGI(TAG, "rotate %s (ax=%d ay=%d az=%d)", s_flipped ? "180" : "0",
+             ax, ay, az);
+    rotate_redraw();
+}
+
+/* 临时探针：BOOT 单击逐个试 MADCTL，找出"按钮朝上时人物为正"的那个值。
+   定完把 ROT_PROBE 置 0。探针期间自动旋转关闭，避免和试探值打架。 */
+#define ROT_PROBE 1
+
+#if ROT_PROBE
+#define PROBE_COUNT ((int)(sizeof(kMadctlProbe) / sizeof(kMadctlProbe[0])))
+static const uint8_t kMadctlProbe[] = {
+    0xF0, 0x00, 0x10, 0x20, 0x40, 0x50, 0x60, 0x70,
+    0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0, 0x30,
+};
+static int s_probe_idx;
+
+static void probe_apply(void)
+{
+    uint8_t v = kMadctlProbe[s_probe_idx];
+    char buf[16];
+
+    user_display->Set_Madctl(v);
+    ESP_LOGI(TAG, "probe madctl=0x%02X (%d/%d)", v, s_probe_idx + 1, PROBE_COUNT);
+    rotate_redraw();
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        snprintf(buf, sizeof(buf), "0x%02X", v);
+        pet_ui_toast(buf);
+        Lvgl_unlock();
+    }
+}
+
+static void probe_next(void)
+{
+    s_probe_idx = (s_probe_idx + 1) % PROBE_COUNT;
+    probe_apply();
+}
+#endif
 
 static const pet_guard_ops_t kGuardOps = {
     guard_set_brightness,
@@ -167,27 +284,24 @@ static void on_skin_select(const char *skin_id)
     pet_link_send_skin_select(skin_id);
 }
 
-/* 九宫格磁贴动作（LVGL 任务上下文） */
-static const uint8_t kBrightLevels[3] = {100, 60, 30};
-static int s_bl_idx;
-static volatile bool s_screen_off;
-
-/* 主界面磁贴与物理按键共用；按键路径在主循环持 LVGL 锁后调用 */
+/* 九宫格磁贴动作（LVGL 任务上下文）；主界面磁贴与物理按键共用，
+   按键路径在主循环持 LVGL 锁后调用 */
 static void do_menu_act(int act)
 {
     char buf[48];
 
     pet_guard_activity();
 
+    /* toast 走主机字体，中文不在固定文案里会缺字显示方框，所以一律用 ASCII */
     switch (act) {
     case PET_UI_ACT_FEED:
         pet_anim_play_temp("jumping");
-        pet_ui_toast("投喂 OK");
+        pet_ui_toast("Feed OK");
         break;
     case PET_UI_ACT_BRIGHT:
         s_bl_idx = (s_bl_idx + 1) % 3;
         user_display->Set_Backlight(kBrightLevels[s_bl_idx]);
-        snprintf(buf, sizeof(buf), "亮度 %u%%", kBrightLevels[s_bl_idx]);
+        snprintf(buf, sizeof(buf), "Bright %u%%", kBrightLevels[s_bl_idx]);
         pet_ui_toast(buf);
         break;
     case PET_UI_ACT_SCREEN_OFF:
@@ -202,7 +316,19 @@ static void do_menu_act(int act)
         break;
     case PET_UI_ACT_SYNC:
         pet_link_send("{\"v\":1,\"type\":\"hello\"}");
-        pet_ui_toast("同步 OK");
+        pet_ui_toast("Sync OK");
+        break;
+    case PET_UI_ACT_ROTATE:
+        /* 关掉开关就转回默认方向，避免"关了却还是倒的" */
+        s_auto_rotate = !s_auto_rotate;
+        s_pend_flip = -1;
+        if (!s_auto_rotate && s_flipped) {
+            apply_rotation(false);
+            /* 这里已经在 LVGL 锁内（或 LVGL 任务上下文），不能再走 rotate_redraw 取锁 */
+            vTaskDelay(pdMS_TO_TICKS(ROT_SETTLE_MS));
+            pet_ui_redraw_all();
+        }
+        pet_ui_set_rotate_state(s_auto_rotate);
         break;
     case PET_UI_ACT_SKIN_NEXT: {
         int n = pet_ui_skin_count();
@@ -220,7 +346,7 @@ static void do_menu_act(int act)
             break;
         }
         on_skin_select(pet_ui_skin_at((cur + 1) % n));
-        snprintf(buf, sizeof(buf), "换肤 %s", pet_ui_skin_at((cur + 1) % n));
+        snprintf(buf, sizeof(buf), "Skin %s", pet_ui_skin_at((cur + 1) % n));
         pet_ui_toast(buf);
         break;
     }
@@ -331,6 +457,12 @@ extern "C" void app_main(void)
     boot_button_init();
     qmi8658_init(&user_i2cbus);
 
+#if ROT_PROBE
+    s_auto_rotate = false;
+    pet_ui_set_rotate_state(false);
+    probe_apply();
+#endif
+
     /* 哨兵初值：保证首轮无条件 set_action，否则无主机时 idle 动画永远不启动 */
     pet_action_t shown_action = (pet_action_t)0xFF;
     pet_guard_level_t shown_level = PET_GUARD_ACTIVE;
@@ -350,6 +482,11 @@ extern "C" void app_main(void)
         int btn_act = s_btn_act;
         if (btn_act >= 0) {
             s_btn_act = -1;
+#if ROT_PROBE
+            if (btn_act == PET_UI_ACT_FEED) {
+                probe_next();
+            } else
+#endif
             if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                 do_menu_act(btn_act);
                 Lvgl_unlock();
@@ -369,6 +506,8 @@ extern "C" void app_main(void)
 
         /* 摇一摇：50ms 轮询加速度，摇动触发跳一下（息屏时顺带唤醒） */
         if (xTaskGetTickCount() - last_imu >= pdMS_TO_TICKS(50)) {
+            int16_t ax, ay, az;
+
             last_imu = xTaskGetTickCount();
             if (qmi8658_shake_event()) {
                 if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
@@ -379,6 +518,9 @@ extern "C" void app_main(void)
                     pet_ui_toast("Shake!");
                     Lvgl_unlock();
                 }
+            }
+            if (qmi8658_accel_mg(&ax, &ay, &az)) {
+                rotate_poll(ax, ay, az);
             }
         }
 

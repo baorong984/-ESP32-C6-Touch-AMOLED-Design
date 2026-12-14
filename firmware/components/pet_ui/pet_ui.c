@@ -105,28 +105,39 @@ static const char *const kSkins[] = {
 
 /* 文案设计约束：全量唯一汉字码点必须 ≤ PET_FONT_GLYPH_MAX(32)，
  * 否则字形缓存溢出导致每帧状态都触发重传循环。
- * 新增文案优先复用主界面已有字（异常进行中待操作已结束服务未连接）或 ASCII */
-static const char *const kMenuSettings = "设置";
-static const char *const kSkinsTitle = "皮肤";
+ * 新增文案优先复用主界面已有字（异常进行中待操作已结束服务未连接）或 ASCII。
+ * 菜单文案全部用 ASCII：主界面固定文案已占 16 个字形，
+ * 余下 16 个名额留给主机标签里的动态中文字。 */
+static const char *const kMenuSettings = "SET";
+static const char *const kSkinsTitle = "SKINS";
 static const char *const kBack = "Back";
 static const char *const kNoHost = "未连接";
-static const char *const kPushing = "同步中";
+static const char *const kPushing = "Syncing";
 static const char *const kSwitched = "OK";
-static const char *const kTileFed = "投喂";
-static const char *const kTileBright = "亮度";
-static const char *const kTileOff = "息屏";
-static const char *const kTileSync = "同步";
-static const char *const kTileSkin = "换肤";
+static const char *const kTileFed = "FEED";
+static const char *const kTileBright = "LIGHT";
+static const char *const kTileOff = "OFF";
+static const char *const kTileSync = "SYNC";
+static const char *const kTileSkin = "SKIN";
+static const char *const kTileRotate = "ROT";
 
-/* 九宫格磁贴：文案与 pet_ui.h 的 PET_UI_ACT_* 顺序一致（0 号进设置页） */
-static const char *const kTiles[6] = {
+/* 下拉面板磁贴：文案与 pet_ui.h 的 PET_UI_ACT_* 对应（0 号进设置页） */
+static const char *const kTiles[7] = {
     kMenuSettings, kTileFed, kTileBright, kTileOff, kTileSync, kTileSkin,
+    kTileRotate,
 };
-#define TILE_ACT_COUNT 6
+/* 磁贴序号 → 动作码；PET_UI_ACT_WAKE 不占磁贴，所以不能直接用序号当动作码 */
+static const int kTileActs[7] = {
+    PET_UI_ACT_SETTINGS, PET_UI_ACT_FEED,    PET_UI_ACT_BRIGHT,
+    PET_UI_ACT_SCREEN_OFF, PET_UI_ACT_SYNC,  PET_UI_ACT_SKIN_NEXT,
+    PET_UI_ACT_ROTATE,
+};
+#define TILE_ACT_COUNT 7
 
 static const char *const kMenuStrings[] = {
     kMenuSettings, kSkinsTitle, kPushing, kTileFed,
     kTileBright,   kTileOff,    kTileSync, kTileSkin,
+    kTileRotate,
 };
 #define MENU_STR_COUNT (sizeof(kMenuStrings) / sizeof(kMenuStrings[0]))
 
@@ -162,6 +173,8 @@ static void (*s_skin_cb)(const char *);
 static void (*s_menu_cb)(int act);
 static lv_obj_t *toast_lbl;
 static lv_obj_t *off_layer;
+static lv_obj_t *rotate_tile;
+static bool s_rotate_on = true;
 static int32_t s_press_y;
 static bool s_press_tracking;
 
@@ -287,8 +300,8 @@ static void shade_tile_click_cb(lv_event_t *e)
         settings_open();
         return;
     }
-    /* 其余动作交给 main；除唤醒外都先收起面板 */
-    if (act != PET_UI_ACT_WAKE) {
+    /* 其余动作交给 main；除唤醒和旋转开关外都先收起面板 */
+    if (act != PET_UI_ACT_WAKE && act != PET_UI_ACT_ROTATE) {
         shade_slide_to(0);
     }
     if (s_menu_cb) {
@@ -353,7 +366,10 @@ static void shade_ensure(void)
             lv_obj_center(lbl);
             apply_font(lbl);
             lv_obj_add_event_cb(tile, shade_tile_click_cb, LV_EVENT_CLICKED,
-                                (void *)(uintptr_t)i);
+                                (void *)(uintptr_t)kTileActs[i]);
+            if (kTileActs[i] == PET_UI_ACT_ROTATE) {
+                rotate_tile = tile;
+            }
         } else {
             lv_obj_set_style_bg_color(tile, lv_color_hex(COLOR_BTN),
                                       LV_PART_MAIN);
@@ -369,6 +385,8 @@ static void shade_ensure(void)
     lv_obj_set_style_bg_color(handle, lv_color_hex(COLOR_HANDLE), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_radius(handle, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+
+    pet_ui_set_rotate_state(s_rotate_on);
 }
 
 static void settings_close_cb(lv_event_t *e)
@@ -878,6 +896,23 @@ void pet_ui_set_current_pet(const char *pet)
 void pet_ui_set_menu_cb(void (*cb)(int act))
 {
     s_menu_cb = cb;
+}
+
+void pet_ui_set_rotate_state(bool on)
+{
+    s_rotate_on = on;
+    if (!rotate_tile) {
+        return;
+    }
+    /* 开关态靠底色表达：开=与其余功能磁贴同色，关=灰底 */
+    lv_obj_set_style_bg_color(rotate_tile,
+                              lv_color_hex(on ? 0x1E3A2F : COLOR_BTN),
+                              LV_PART_MAIN);
+}
+
+void pet_ui_redraw_all(void)
+{
+    lv_obj_invalidate(lv_screen_active());
 }
 
 static void toast_hide_timer_cb(lv_timer_t *t)
