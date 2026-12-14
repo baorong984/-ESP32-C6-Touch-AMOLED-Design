@@ -63,6 +63,12 @@ python tools\pet_smoke.py --port COM5 --atlas-file tools\out\<pet>
 - 失败重试：按 `nack` 的 `seq` 重发该块；`err` 表示这条消息本身有问题，别重发。
 - 全部块 ACK 后发 `atlas.commit`（带整只图集的 CRC），设备回 `ready`；
   CRC 不对会回 `err(crc)`，需要整只重传。
+- **主机可以主动换形象**：不必等设备的 `skin.select`，`atlas.begin` 不校验设备是否请求过。
+  推之前先看 `ready.pet` / `ready.atlas_crc`，与本地图集一致就跳过。
+- 设备请求的皮肤推不了时回 `{"v":1,"type":"skin.fail","pet":"<名字>","reason":"missing"}`，
+  否则设备会一直停在"推送中"。
+- `atlas.begin` 之后 15s 内没有任何块进展，设备会放弃上传并上报 `log`
+  （清单已在 `begin` 时擦除，等同于没有图集），需要重新 `atlas.begin` 整只重传。
 
 ## 5. 中文字形
 
@@ -99,6 +105,7 @@ python tools\pet_smoke.py --port COM5 --atlas-file tools\out\<pet>
 | `err` `toobig` | 单行超 4096 字节或块超 4096 | 拆小再发 |
 | `err` `noatlas` | 还没 `begin` 就发块 | 先发 `begin` |
 | `err` `crc` / `flash` | 提交校验失败 | 整只重传 |
+| `skin.fail` | 主机 → 设备：推不了设备请求的皮肤 | 设备据此结束"推送中"，当前形象不变 |
 | `log` | 设备日志 | 打印即可；屏幕状态变化会发 `screen=active\|dim\|off on=<秒>` |
 
 ## 7. 联调与自检

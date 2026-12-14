@@ -125,6 +125,9 @@ void pet_ui_set_skin_select_cb(void (*cb)(const char *skin_id));
 /* 更新当前生效的皮肤名（高亮列表项、结束"推送中"状态） */
 void pet_ui_set_current_pet(const char *pet);
 
+/* 主机回 skin.fail：结束"推送中"并提示不可用，当前形象不变 */
+void pet_ui_skin_failed(const char *pet);
+
 /* 菜单磁贴动作 */
 enum {
     PET_UI_ACT_SETTINGS = 0,

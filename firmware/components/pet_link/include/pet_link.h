@@ -11,6 +11,7 @@
 typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
 typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
 typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
+typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,6 +22,9 @@ void pet_link_init(pet_link_state_cb_t on_state);
 /* 面板 1/2 数据回调；主机按当前面板按需推送，没推的面板不会回调 */
 void pet_link_set_sys_cb(pet_link_sys_cb_t cb);
 void pet_link_set_svc_cb(pet_link_svc_cb_t cb);
+
+/* 主机回 skin.fail：它推不了设备请求的皮肤（没有镜像或正在忙） */
+void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb);
 
 void pet_link_poll(uint32_t timeout_ms);
 bool pet_link_send(const char *json_line);

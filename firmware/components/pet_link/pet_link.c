@@ -24,6 +24,8 @@ static const char *TAG = "pet_link";
 #define READ_CHUNK 256
 #define SEND_TIMEOUT_MS 50
 #define CHUNK_TIMEOUT_US 2000000
+/* begin 之后这么久没有任何块进展就放弃上传：主机掉线时不能让设备一直停在上传态 */
+#define ATLAS_IDLE_TIMEOUT_US 15000000
 #define ATLAS_W 192
 #define ATLAS_H 208
 #define CP_SCAN_MAX 96
@@ -42,10 +44,12 @@ typedef enum {
 static pet_link_state_cb_t s_on_state;
 static pet_link_sys_cb_t s_on_sys;
 static pet_link_svc_cb_t s_on_svc;
+static pet_link_skin_fail_cb_t s_on_skin_fail;
 static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
 static int64_t s_last_sys_us = NEVER_US;
 static int64_t s_last_svc_us = NEVER_US;
+static int64_t s_atlas_last_us;
 static uint32_t s_state_seq;
 static uint32_t s_atlas_seq;
 static uint32_t s_glyph_seq;
@@ -581,6 +585,7 @@ static void handle_atlas_begin(const cJSON *root)
         send_err("badfield");
         return;
     }
+    s_atlas_last_us = esp_timer_get_time();
     ESP_LOGI(TAG, "atlas begin: pet=%s frames=%u actions=%u", m.pet, m.frames,
              m.action_count);
     send_ack(0);
@@ -651,6 +656,7 @@ static void handle_atlas_chunk(const cJSON *root)
         send_err("noatlas");
         return;
     }
+    s_atlas_last_us = esp_timer_get_time();
     start_chunk(root, CHUNK_ATLAS, pet_atlas_total_bytes());
 }
 
@@ -700,6 +706,17 @@ static void handle_atlas_commit(const cJSON *root)
     send_ready();
 }
 
+static void handle_skin_fail(const cJSON *root)
+{
+    const cJSON *pet = cJSON_GetObjectItemCaseSensitive(root, "pet");
+    const char *name = cJSON_IsString(pet) && pet->valuestring ? pet->valuestring : "";
+
+    ESP_LOGW(TAG, "host cannot serve skin '%s'", name);
+    if (s_on_skin_fail) {
+        s_on_skin_fail(name);
+    }
+}
+
 static void handle_glyph_commit(const cJSON *root)
 {
     if (!pet_font_commit(json_u32(root, "crc"))) {
@@ -720,6 +737,10 @@ static void finish_chunk(void)
 
     s_chunk.active = false;
     s_chunk.expect_nl = true;
+    /* 收到完整的块就算主机还在：nack 也要刷新，否则重传期间会被判成掉线 */
+    if (s_chunk.target == CHUNK_ATLAS) {
+        s_atlas_last_us = esp_timer_get_time();
+    }
 
     if (calc != s_chunk.crc) {
         send_nack(s_chunk.seq, "crc", s_chunk.crc, calc);
@@ -795,6 +816,8 @@ static void handle_line(void)
         handle_glyph_commit(root);
     } else if (type_str && strcmp(type_str, "icon") == 0) {
         handle_icon(root);
+    } else if (type_str && strcmp(type_str, "skin.fail") == 0) {
+        handle_skin_fail(root);
     } else if (type_str && strcmp(type_str, "ping") == 0) {
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
@@ -863,6 +886,7 @@ void pet_link_init(pet_link_state_cb_t on_state)
     s_last_label[0] = '\0';
     s_glyph_saturated = false;
     s_last_state_us = esp_timer_get_time();
+    s_atlas_last_us = s_last_state_us;
 
     send_ready();
     request_missing_glyphs(NULL);
@@ -878,6 +902,11 @@ void pet_link_set_svc_cb(pet_link_svc_cb_t cb)
     s_on_svc = cb;
 }
 
+void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb)
+{
+    s_on_skin_fail = cb;
+}
+
 void pet_link_poll(uint32_t timeout_ms)
 {
     int n;
@@ -889,6 +918,16 @@ void pet_link_poll(uint32_t timeout_ms)
         s_chunk.expect_nl = false;
         send_nack(s_chunk.seq, "timeout", (uint32_t)s_chunk.len,
                   (uint32_t)s_chunk.pos);
+    }
+
+    /* 主机在上传中途掉线：放弃本次上传，否则主循环会一直停在上传分支、界面不再刷新 */
+    if (pet_atlas_uploading() &&
+        esp_timer_get_time() - s_atlas_last_us > ATLAS_IDLE_TIMEOUT_US) {
+        ESP_LOGW(TAG, "atlas upload idle, aborting");
+        pet_atlas_abort();
+        s_chunk.active = false;
+        s_chunk.expect_nl = false;
+        pet_link_log("atlas upload aborted");
     }
 
     n = usb_serial_jtag_read_bytes(s_rx, sizeof(s_rx),

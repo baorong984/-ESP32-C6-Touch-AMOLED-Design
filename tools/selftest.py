@@ -249,6 +249,15 @@ def test_malformed():
           is None, "未知类型被忽略")
 
 
+def test_skin_fail():
+    print("场景：皮肤不可用")
+    dev, transport, link = new_link()
+    link.send_json({"v": ps.PROTO, "type": "skin.fail", "pet": "nope",
+                    "reason": "missing"})
+    check(dev.last_skin_fail == "nope", "skin.fail 被设备接受并记录")
+    check(link.wait_for({"err"}, timeout=0.3) is None, "skin.fail 不触发 err")
+
+
 def main():
     test_handshake()
     test_atlas_upload()
@@ -256,6 +265,7 @@ def main():
     test_chunk_timeout()
     test_state_and_glyphs()
     test_long_lines()
+    test_skin_fail()
     test_malformed()
 
     print("\n失败 %d 项" % len(FAILS))

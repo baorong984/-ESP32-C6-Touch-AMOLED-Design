@@ -164,6 +164,7 @@ static const char *const kBack = "Back";
 static const char *const kNoHost = "未连接";
 static const char *const kPushing = "Syncing";
 static const char *const kSwitched = "OK";
+static const char *const kSkinMissing = "No skin";
 static const char *const kTileBright = "LIGHT";
 static const char *const kTileOff = "OFF";
 static const char *const kTileSync = "SYNC";
@@ -1047,14 +1048,30 @@ void pet_ui_set_skin_select_cb(void (*cb)(const char *skin_id))
 void pet_ui_set_current_pet(const char *pet)
 {
     snprintf(s_current_pet, sizeof(s_current_pet), "%s", pet ? pet : "");
-    if (s_pending_skin[0] && strcmp(s_pending_skin, s_current_pet) == 0) {
+    /* 任何一次图集提交都算这次请求有了结果：主机推的是别的皮肤也算，
+       否则标记会一直挂着，设置页永远停在"推送中"。
+       图集没了（提交失败或上传被放弃）时不能报 OK */
+    if (s_pending_skin[0]) {
         s_pending_skin[0] = '\0';
         if (status_label) {
-            lv_label_set_text(status_label, kSwitched);
+            lv_label_set_text(status_label,
+                              s_current_pet[0] ? kSwitched : kSkinMissing);
         }
     }
     for (size_t i = 0; i < SKIN_COUNT; i++) {
         refresh_skin_btn(i);
+    }
+}
+
+void pet_ui_skin_failed(const char *pet)
+{
+    /* 迟到的应答不该清掉后来发起的请求 */
+    if (!s_pending_skin[0] || (pet && pet[0] && strcmp(s_pending_skin, pet) != 0)) {
+        return;
+    }
+    s_pending_skin[0] = '\0';
+    if (status_label) {
+        lv_label_set_text(status_label, kSkinMissing);
     }
 }
 

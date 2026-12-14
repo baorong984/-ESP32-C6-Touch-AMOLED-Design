@@ -412,7 +412,10 @@ def main():
             elif kind == "skin.select":
                 pet = msg.get("pet", "")
                 print("收到切肤请求:", pet)
-                push_skin(link, args.skins, pet)
+                if not push_skin(link, args.skins, pet):
+                    # 推不了必须明确回绝，否则设备会一直停在"推送中"
+                    link.send_json({"v": PROTO, "type": "skin.fail", "pet": pet,
+                                    "reason": "missing"})
             elif kind == "hello":
                 # 设备按"同步"磁贴：立刻推一帧当前状态，不等 3 秒周期
                 link.send_json(STATES[index % len(STATES)])

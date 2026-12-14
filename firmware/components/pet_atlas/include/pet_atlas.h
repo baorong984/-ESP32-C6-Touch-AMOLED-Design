@@ -46,6 +46,8 @@ const pet_atlas_action_t *pet_atlas_find_action(const char *name);
 esp_err_t pet_atlas_begin(const pet_atlas_manifest_t *manifest);
 esp_err_t pet_atlas_write(size_t offset, const void *data, size_t len);
 esp_err_t pet_atlas_commit(uint32_t crc);
+/* 放弃进行中的上传：清单在 begin 时已擦除，放弃后等同于没有图集 */
+void pet_atlas_abort(void);
 esp_err_t pet_atlas_read_frame(uint16_t index, void *buf, size_t len);
 size_t pet_atlas_frame_size(void);
 size_t pet_atlas_total_bytes(void);

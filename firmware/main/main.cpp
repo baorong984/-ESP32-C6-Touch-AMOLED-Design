@@ -259,6 +259,16 @@ static void on_skin_select(const char *skin_id)
     pet_link_send_skin_select(skin_id);
 }
 
+/* 主机明确表示推不了这个皮肤：结束"推送中"，否则设置页会一直挂着 */
+static void on_skin_fail(const char *pet)
+{
+    ESP_LOGW(TAG, "skin unavailable: %s", pet ? pet : "");
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_skin_failed(pet);
+        Lvgl_unlock();
+    }
+}
+
 /* 九宫格磁贴动作（LVGL 任务上下文）；主界面磁贴与物理按键共用，
    按键路径在主循环持 LVGL 锁后调用 */
 static void do_menu_act(int act)
@@ -434,6 +444,7 @@ extern "C" void app_main(void)
     pet_link_init(on_state);
     pet_link_set_sys_cb(on_sys);
     pet_link_set_svc_cb(on_svc);
+    pet_link_set_skin_fail_cb(on_skin_fail);
     /* 开机在面板 0：告诉主机只推 state */
     pet_link_send_panel(pet_ui_panel());
     ESP_LOGI(TAG, "link up, animation %s",
@@ -447,7 +458,7 @@ extern "C" void app_main(void)
     pet_action_t shown_action = (pet_action_t)0xFF;
     pet_guard_level_t shown_level = PET_GUARD_ACTIVE;
     bool shown_connected = false;
-    bool upload_cleared = false;
+    bool upload_shown = false;
     uint32_t atlas_seq = pet_link_atlas_seq();
     uint32_t glyph_seq = pet_link_glyph_seq();
     uint32_t icon_seq = pet_icon_seq();
@@ -506,16 +517,33 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 图集上传期间 Flash 帧数据正在被擦写，必须停掉动画，否则会读到花屏数据 */
+        /* 图集上传期间 Flash 帧数据正在被擦写，必须停掉动画，否则会读到花屏数据。
+           桌宠区保留上一帧：整只下发要一分钟左右，清空就是白屏一分钟 */
         if (pet_atlas_uploading()) {
-            if (!upload_cleared) {
-                upload_cleared = true;
-                on_frame(NULL);
+            if (!upload_shown) {
+                upload_shown = true;
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    pet_ui_toast("Syncing");
+                    Lvgl_unlock();
+                }
             }
             esp_task_wdt_reset();
             continue;
         }
-        upload_cleared = false;
+        if (upload_shown) {
+            upload_shown = false;
+            /* 上传结束却没有有效图集：提交失败或中途被放弃，Flash 里已经没有旧形象 */
+            if (!pet_atlas_valid()) {
+                pet_anim_init(on_frame);
+                shown_action = (pet_action_t)0xFF;
+                on_frame(NULL);
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    pet_ui_set_current_pet("");
+                    Lvgl_unlock();
+                }
+                ESP_LOGW(TAG, "atlas upload ended without a valid atlas");
+            }
+        }
 
         if (pet_link_atlas_seq() != atlas_seq) {
             atlas_seq = pet_link_atlas_seq();

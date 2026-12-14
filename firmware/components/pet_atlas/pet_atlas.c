@@ -180,6 +180,12 @@ esp_err_t pet_atlas_write(size_t offset, const void *data, size_t len)
                                len);
 }
 
+void pet_atlas_abort(void)
+{
+    s_uploading = false;
+    s_valid = false;
+}
+
 esp_err_t pet_atlas_commit(uint32_t crc)
 {
     if (!s_part || !s_uploading) {

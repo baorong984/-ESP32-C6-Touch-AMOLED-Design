@@ -97,6 +97,7 @@ class FakeDevice:
         self.last_sys = None
         self.last_svc = None
         self.panel = 0
+        self.last_skin_fail = None
         self.events = []
         self.out = bytearray()
         self.clock = 0.0
@@ -216,6 +217,7 @@ class FakeDevice:
             "glyph.begin": self._handle_glyph_begin,
             "glyph.chunk": self._handle_glyph_chunk,
             "glyph.commit": self._handle_glyph_commit,
+            "skin.fail": self._handle_skin_fail,
         }.get(kind)
         if handler:
             handler(root)
@@ -226,6 +228,10 @@ class FakeDevice:
         self._send_ready()
         # 主机侧重连时靠 hello 应答带回当前面板
         self._emit({"v": PROTO, "type": "panel", "idx": self.panel})
+
+    def _handle_skin_fail(self, root):
+        pet = root.get("pet")
+        self.last_skin_fail = pet if isinstance(pet, str) else ""
 
     @staticmethod
     def _pct(obj, key):
