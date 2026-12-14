@@ -14,6 +14,11 @@ sim/out/
 
 # 主机转码出的图集（体积大且属于素材，不入库）
 tools/out/
+
+# 皮肤预打包产物（可由 tools/pet_harness_pack.py 再生，约 74MB 不入库）
+tools/skins/
+
+# Python 缓存
 __pycache__/
 
 # 编辑器

@@ -58,7 +58,7 @@ static void bsp_lvgl_rounder_cb(lv_disp_drv_t *disp_drv, lv_area_t *area)
 
 void Lvgl_PortInit(DisplayPort &display) {
 	esp_lv_adapter_config_t cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
-	cfg.task_stack_size = 20 * 1024;     // 栈大小改为16KB，彻底解决栈溢出
+	cfg.task_stack_size = 16 * 1024;     // 栈大小改为16KB，彻底解决栈溢出
     cfg.task_priority = 10;              // 优先级提升到10，解决UI卡顿
     cfg.task_core_id = 0;                // 强制绑定到Core 0，最关键优化！
     cfg.stack_in_psram = false;          // 可选：栈空间分配到PSRAM(有PSRAM必开)
@@ -73,7 +73,7 @@ void Lvgl_PortInit(DisplayPort &display) {
         BSP_LCD_V_RES,             		// 垂直分辨率
         ESP_LV_ADAPTER_ROTATE_0 		// 旋转角度
     );
-	disp_cfg.profile.buffer_height = 60; // 480x60x2=57.6KB，为字形缓存与双缓冲让出 SRAM
+	disp_cfg.profile.buffer_height = 24; // 480x24x2=23KB；C6 无 PSRAM，内部 DMA RAM 紧张，30 行时最大连续块仅剩 17.9KB，装不下 LVGL 任务栈
 	
 	disp = esp_lv_adapter_register_display(&disp_cfg);
     assert(disp != NULL);

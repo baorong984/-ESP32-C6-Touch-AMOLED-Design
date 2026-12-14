@@ -13,42 +13,14 @@ static const char *TAG = "pet_anim";
 
 static uint8_t s_buf[2][FRAME_BYTES];
 static uint8_t s_front;
-static const pet_atlas_action_t *s_action; /* 当前正在播放 */
-static const pet_atlas_action_t *s_base;   /* 状态决定的动作 */
+static const pet_atlas_action_t *s_action;
+static const pet_atlas_action_t *s_base;
+static const char *s_temp_req;
+static bool s_temp;
 static pet_anim_frame_cb_t s_cb;
 static uint16_t s_frame_idx;
 static int64_t s_next_due_us;
 static bool s_ready;
-static bool s_once;
-
-static const pet_atlas_action_t *lookup(const char *name)
-{
-    const pet_atlas_action_t *action;
-
-    if (!s_ready) {
-        return NULL;
-    }
-    action = pet_atlas_find_action(name);
-    if (!action) {
-        ESP_LOGW(TAG, "unknown action '%s'", name ? name : "(null)");
-    }
-    return action;
-}
-
-static void apply_action(const pet_atlas_action_t *action)
-{
-    if (action == s_action) {
-        return;
-    }
-
-    s_action = action;
-    s_frame_idx = 0;
-    s_next_due_us = 0;
-
-    if (s_cb) {
-        s_cb(NULL);
-    }
-}
 
 void pet_anim_init(pet_anim_frame_cb_t cb)
 {
@@ -57,11 +29,12 @@ void pet_anim_init(pet_anim_frame_cb_t cb)
     s_cb = cb;
     s_action = NULL;
     s_base = NULL;
+    s_temp_req = NULL;
+    s_temp = false;
     s_frame_idx = 0;
     s_next_due_us = 0;
     s_front = 0;
     s_ready = false;
-    s_once = false;
 
     if (!m) {
         return;
@@ -81,49 +54,69 @@ bool pet_anim_ready(void)
 
 void pet_anim_set_action(const char *name)
 {
-    const pet_atlas_action_t *action = lookup(name);
+    const pet_atlas_action_t *action = NULL;
 
-    if (s_ready && !action) {
-        action = pet_atlas_find_action("idle");
+    if (s_ready) {
+        action = pet_atlas_find_action(name);
+        if (!action) {
+            ESP_LOGW(TAG, "unknown action '%s', falling back to idle", name);
+            action = pet_atlas_find_action("idle");
+        }
+    }
+
+    s_temp_req = NULL;
+    s_temp = false;
+
+    if (action == s_action) {
+        s_base = action;
+        return;
     }
 
     s_base = action;
-    if (!s_once) {
-        apply_action(action);
+    s_action = action;
+    s_frame_idx = 0;
+    s_next_due_us = 0;
+
+    if (s_cb) {
+        s_cb(NULL);
     }
 }
 
-bool pet_anim_play_once(const char *name)
+void pet_anim_play_temp(const char *name)
 {
-    const pet_atlas_action_t *action = lookup(name);
-
-    if (!action) {
-        return false;
-    }
-
-    s_once = true;
-    apply_action(action);
-    return true;
+    s_temp_req = name;
 }
 
 void pet_anim_tick(void)
 {
-    uint16_t index;
-    uint8_t back;
-    uint32_t fps;
-    int64_t now;
-
-    if (!s_ready || !s_action || s_action->count == 0) {
+    if (!s_ready) {
         return;
     }
 
-    now = esp_timer_get_time();
+    /* 处理其他任务投递的临时动作请求 */
+    const char *req = s_temp_req;
+    if (req) {
+        s_temp_req = NULL;
+        const pet_atlas_action_t *action = pet_atlas_find_action(req);
+        if (action && action != s_action) {
+            s_action = action;
+            s_temp = true;
+            s_frame_idx = 0;
+            s_next_due_us = 0;
+        }
+    }
+
+    if (!s_action || s_action->count == 0) {
+        return;
+    }
+
+    int64_t now = esp_timer_get_time();
     if (now < s_next_due_us) {
         return;
     }
 
-    index = (uint16_t)(s_action->first + s_frame_idx);
-    back = s_front ^ 1;
+    uint16_t index = (uint16_t)(s_action->first + s_frame_idx);
+    uint8_t back = s_front ^ 1;
 
     if (pet_atlas_read_frame(index, s_buf[back], FRAME_BYTES) != ESP_OK) {
         ESP_LOGE(TAG, "failed to read frame %u", index);
@@ -132,18 +125,21 @@ void pet_anim_tick(void)
     }
 
     s_front = back;
-    s_frame_idx = (uint16_t)((s_frame_idx + 1) % s_action->count);
+    uint16_t next = (uint16_t)(s_frame_idx + 1);
+    if (next >= s_action->count) {
+        if (s_temp) {
+            /* 一次性动作播完一轮，回到基础动作 */
+            s_action = s_base;
+            s_temp = false;
+        }
+        next = 0;
+    }
+    s_frame_idx = next;
 
-    fps = s_action->fps ? s_action->fps : DEFAULT_FPS;
+    uint32_t fps = s_action->fps ? s_action->fps : DEFAULT_FPS;
     s_next_due_us = now + (int64_t)(1000000 / fps);
 
     if (s_cb) {
         s_cb(s_buf[s_front]);
-    }
-
-    /* 一次性动作播完，回到状态决定的动作 */
-    if (s_once && s_frame_idx == 0) {
-        s_once = false;
-        apply_action(s_base);
     }
 }

@@ -296,7 +296,6 @@ static lv_indev_t *g_indev;
 static lv_point_t g_tap;
 static bool g_tap_down;
 static int g_touch_on_pet;
-static int g_touch_elsewhere;
 
 static void indev_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
@@ -306,13 +305,9 @@ static void indev_read(lv_indev_t *indev, lv_indev_data_t *data)
     g_tap_down = false;
 }
 
-static void on_touch(bool on_pet)
+static void on_pet_click(void)
 {
-    if (on_pet) {
-        g_touch_on_pet++;
-    } else {
-        g_touch_elsewhere++;
-    }
+    g_touch_on_pet++;
 }
 
 static void tap(int x, int y)
@@ -351,11 +346,12 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
     st->services_ok = false;
     pet_ui_set_status(st);
     pet_ui_show_frame(frame);
+    pet_ui_set_battery(100, true);
     render(RENDER_TICKS);
 
     lv_text_get_size(&size, st->label, pet_font_get(), 0, 0, LV_COORD_MAX,
                      LV_TEXT_FLAG_NONE);
-    printf("  标签宽 %d / 顶栏可用 268\n", (int)size.x);
+    printf("  标签宽 %d / 顶栏可用 168\n", (int)size.x);
     snprintf(num, sizeof(num), "%u", st->counts[0]);
     lv_text_get_size(&size, num, &lv_font_montserrat_48, 0, 0, LV_COORD_MAX,
                      LV_TEXT_FLAG_NONE);
@@ -383,10 +379,10 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
     expect(pet_font_collect_missing(cps, n, missing, PET_FONT_GLYPH_MAX) > 0,
            "未缓存的中文码点会被收集并向主机请求");
 
-    expect(region_pixels(256, 12, 76, 28) > 0, "顶栏时间已显示");
+    expect(region_pixels(206, 12, 74, 28) > 0, "顶栏时间已显示");
     pet_ui_set_time(NULL);
     render(RENDER_TICKS);
-    expect(region_pixels(256, 12, 76, 28) == 0, "没有 epoch 时时间隐藏");
+    expect(region_pixels(206, 12, 74, 28) == 0, "没有 epoch 时时间隐藏");
     pet_ui_set_time("14:32");
     render(RENDER_TICKS);
 }
@@ -395,19 +391,21 @@ static void touch_checks(void)
 {
     printf("scenario: touch hit test\n");
     g_touch_on_pet = 0;
-    g_touch_elsewhere = 0;
 
     tap(PET_UI_PET_X + 20, PET_UI_PET_Y + 20);
-    expect(g_touch_on_pet == 1, "点桌宠区内 → on_pet=1");
+    expect(g_touch_on_pet == 1, "点桌宠区内 → 触发点击回调");
 
     tap(20, 420);
-    expect(g_touch_elsewhere == 1 && g_touch_on_pet == 1, "点计数区 → on_pet=0");
+    expect(g_touch_on_pet == 1, "点计数区 → 不触发");
+
+    tap(PET_UI_PET_X + PET_UI_PET_W - 2, PET_UI_PET_Y + PET_UI_PET_H - 2);
+    expect(g_touch_on_pet == 2, "桌宠显示区右下角 → 触发点击回调");
 
     pet_ui_set_offset(2, -2);
     tap(PET_UI_PET_X - 1, PET_UI_PET_Y + 20);
-    expect(g_touch_on_pet == 1, "位移后旧左边缘外侧 → on_pet=0");
+    expect(g_touch_on_pet == 2, "位移后旧左边缘外侧 → 不触发");
     tap(PET_UI_PET_X + PET_UI_PET_W + 1, PET_UI_PET_Y + 20);
-    expect(g_touch_on_pet == 2, "位移后新右边缘内侧 → on_pet=1");
+    expect(g_touch_on_pet == 3, "位移后新右边缘内侧 → 触发");
     pet_ui_set_offset(0, 0);
 }
 
@@ -544,7 +542,7 @@ int main(void)
     lv_indev_set_read_cb(g_indev, indev_read);
 
     pet_ui_init();
-    pet_ui_set_touch_cb(on_touch);
+    pet_ui_set_click_cb(on_pet_click);
 
     pet_font_init();
     base_line = (int)pet_font_get()->base_line;

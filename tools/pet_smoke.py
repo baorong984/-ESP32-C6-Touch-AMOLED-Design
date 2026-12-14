@@ -18,7 +18,10 @@
 
 import argparse
 import json
+import math
 import os
+import struct
+import sys
 import time
 import zlib
 
@@ -34,6 +37,8 @@ FONT_CANDIDATES = [
     r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
     r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\simhei.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
 ]
 
 
@@ -143,8 +148,16 @@ def make_frames(actions):
             img = Image.new("RGB", (PET_W, PET_H), (0, 0, 0))
             draw = ImageDraw.Draw(img)
             span = max(1, count - 1)
-            x = int((PET_W - 40) * i / span)
-            draw.rectangle([x, 60, x + 40, 140], fill=color)
+            t = i / span
+            if name == "jumping":
+                y = 60 - int(34 * math.sin(math.pi * t))
+                draw.rectangle([76, y, 116, y + 80], fill=color)
+            elif name == "waving":
+                x = 76 + int(22 * math.sin(2 * math.pi * t))
+                draw.rectangle([x, 60, x + 40, 140], fill=color)
+            else:
+                x = int((PET_W - 40) * i / span)
+                draw.rectangle([x, 60, x + 40, 140], fill=color)
             draw.text((8, 8), "%s %d" % (name, i), fill=(255, 255, 255))
             frames.append(img)
     return frames
@@ -200,7 +213,8 @@ def upload_atlas_file(link, prefix):
 
 def upload_atlas(link, pet):
     actions = [("idle", 4, (48, 160, 110)), ("running", 4, (60, 130, 240)),
-               ("waiting", 4, (240, 170, 40)), ("failed", 4, (230, 70, 70))]
+               ("waiting", 4, (240, 170, 40)), ("failed", 4, (230, 70, 70)),
+               ("jumping", 4, (250, 90, 160)), ("waving", 4, (150, 80, 230))]
     frames = make_frames(actions)
     blob = b"".join(to_rgb565_be(f) for f in frames)
 
@@ -215,6 +229,42 @@ def upload_atlas(link, pet):
              "crc": crc32(blob), "actions": table}
     print("下发合成图集：%d 帧 / %d 字节" % (len(frames), len(blob)))
     return upload(link, begin, "atlas.chunk", "atlas.commit", blob)
+
+
+def parse_skin_bin(path):
+    """解析 pet_pack 产出的分区镜像（4096 字节清单 + RGB565 帧数据）。"""
+    with open(path, "rb") as f:
+        data = f.read()
+    magic, _ver, w, h, frames, acount, crc = struct.unpack_from("<IHHHHH2xI",
+                                                                data, 0)
+    if magic != 0x50455431:
+        raise ValueError("bad magic: %s" % path)
+    pet = data[20:44].split(b"\0")[0].decode("utf-8")
+    actions = []
+    off = 44
+    for _ in range(acount):
+        name = data[off:off + 16].split(b"\0")[0].decode("utf-8")
+        first, count, fps, _res = struct.unpack_from("<HHHH", data, off + 16)
+        actions.append({"name": name, "first": first, "count": count, "fps": fps})
+        off += 24
+    blob = data[4096:4096 + frames * w * h * 2]
+    return pet, w, h, frames, crc, actions, blob
+
+
+def push_skin(link, skins_dir, pet):
+    path = os.path.join(skins_dir, pet + ".bin")
+    if not os.path.exists(path):
+        print("  找不到皮肤镜像:", path)
+        return False
+    name, w, h, frames, crc, actions, blob = parse_skin_bin(path)
+    begin = {"v": PROTO, "type": "atlas.begin", "pet": name, "w": w, "h": h,
+             "frames": frames, "bytes": len(blob), "crc": crc, "actions": actions}
+    t0 = time.time()
+    print("推送皮肤 %s：%d 帧 / %d 字节" % (name, frames, len(blob)))
+    ok = upload(link, begin, "atlas.chunk", "atlas.commit", blob)
+    print("  皮肤 %s 推送%s，用时 %.1fs" % (name, "成功" if ok else "失败",
+                                           time.time() - t0))
+    return ok
 
 
 class GlyphServer:
@@ -294,6 +344,10 @@ def main():
     ap.add_argument("--rounds", type=int, default=0, help="发送多少轮状态后退出，0 为持续")
     ap.add_argument("--font", help="中文字形用的字体文件，默认按候选列表挑第一个存在的")
     ap.add_argument("--weight", default="Medium", help="可变字体字重名")
+    ap.add_argument("--skins", default=os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "skins"),
+        help="pet_pack 产出的皮肤镜像目录，响应设备 skin.select")
+    ap.add_argument("--skin", help="启动后立即推送指定皮肤，例如 qingli")
     args = ap.parse_args()
 
     if args.fake:
@@ -325,6 +379,10 @@ def main():
         if not upload_atlas(link, args.pet):
             raise SystemExit("图集下发失败")
 
+    if args.skin:
+        if not push_skin(link, args.skins, args.skin):
+            raise SystemExit("皮肤推送失败: " + args.skin)
+
     index = 0
     last = 0.0
     sent = 0
@@ -334,6 +392,14 @@ def main():
             kind = msg.get("type")
             if kind == "glyph.req":
                 handle_glyph_req(link, glyphs, msg.get("chars", []), base_line)
+            elif kind == "skin.select":
+                pet = msg.get("pet", "")
+                print("收到切肤请求:", pet)
+                push_skin(link, args.skins, pet)
+            elif kind == "hello":
+                # 设备按"同步"磁贴：立刻推一帧当前状态，不等 3 秒周期
+                link.send_json(STATES[index % len(STATES)])
+                print("收到 hello，立即回送状态帧")
             elif kind == "log":
                 print("  [设备日志]", msg.get("msg"))
 

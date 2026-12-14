@@ -4,6 +4,10 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <stdio.h>
+#include <string.h>
+
+#include "button_gpio.h"
+#include "iot_button.h"
 
 #include "display_bsp.h"
 #include "i2c_bsp.h"
@@ -16,6 +20,7 @@
 #include "pet_link.h"
 #include "pet_ui.h"
 #include "power_bsp.h"
+#include "qmi8658.h"
 #include "user_config.h"
 
 static const char *TAG = "main";
@@ -113,15 +118,6 @@ static void ui_apply_font(void)
     Lvgl_unlock();
 }
 
-/* 触摸回调在 LVGL 任务里触发，不能在这里直接动动画（会重入 LVGL 锁） */
-static void on_touch(bool on_pet)
-{
-    pet_guard_activity();
-    if (on_pet) {
-        s_tap_pending = true;
-    }
-}
-
 static void guard_set_brightness(uint8_t percent)
 {
     user_display->Set_Backlight(percent);
@@ -155,6 +151,127 @@ static const char *guard_level_name(pet_guard_level_t level)
     }
 }
 
+/* LVGL 任务上下文回调：只记一次点击，动作名在主循环里查图集后投递 */
+static bool s_click_toggle;
+static void on_pet_click(void)
+{
+    pet_guard_activity();
+    s_tap_pending = true;
+}
+
+/* 菜单-设置里点选皮肤：向主机请求推送对应图集 */
+static void on_skin_select(const char *skin_id)
+{
+    pet_guard_activity();
+    ESP_LOGI(TAG, "skin select: %s", skin_id);
+    pet_link_send_skin_select(skin_id);
+}
+
+/* 九宫格磁贴动作（LVGL 任务上下文） */
+static const uint8_t kBrightLevels[3] = {100, 60, 30};
+static int s_bl_idx;
+static volatile bool s_screen_off;
+
+/* 主界面磁贴与物理按键共用；按键路径在主循环持 LVGL 锁后调用 */
+static void do_menu_act(int act)
+{
+    char buf[48];
+
+    pet_guard_activity();
+
+    switch (act) {
+    case PET_UI_ACT_FEED:
+        pet_anim_play_temp("jumping");
+        pet_ui_toast("投喂 OK");
+        break;
+    case PET_UI_ACT_BRIGHT:
+        s_bl_idx = (s_bl_idx + 1) % 3;
+        user_display->Set_Backlight(kBrightLevels[s_bl_idx]);
+        snprintf(buf, sizeof(buf), "亮度 %u%%", kBrightLevels[s_bl_idx]);
+        pet_ui_toast(buf);
+        break;
+    case PET_UI_ACT_SCREEN_OFF:
+        s_screen_off = true;
+        user_display->Set_Backlight(0);
+        pet_ui_set_screen_off(true);
+        break;
+    case PET_UI_ACT_WAKE:
+        s_screen_off = false;
+        user_display->Set_Backlight(kBrightLevels[s_bl_idx]);
+        pet_ui_set_screen_off(false);
+        break;
+    case PET_UI_ACT_SYNC:
+        pet_link_send("{\"v\":1,\"type\":\"hello\"}");
+        pet_ui_toast("同步 OK");
+        break;
+    case PET_UI_ACT_SKIN_NEXT: {
+        int n = pet_ui_skin_count();
+        int cur = -1;
+        const char *mine = pet_ui_current_pet();
+
+        for (int i = 0; i < n; i++) {
+            if (strcmp(pet_ui_skin_at(i), mine) == 0) {
+                cur = i;
+                break;
+            }
+        }
+        if (cur < 0) {
+            pet_ui_toast("no skin");
+            break;
+        }
+        on_skin_select(pet_ui_skin_at((cur + 1) % n));
+        snprintf(buf, sizeof(buf), "换肤 %s", pet_ui_skin_at((cur + 1) % n));
+        pet_ui_toast(buf);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* BOOT 键（GPIO9）：button 任务上下文只投递动作，主循环持锁执行 */
+static volatile int s_btn_act = -1;
+
+static void on_btn_single(void *handle, void *usr_data)
+{
+    (void)handle;
+    (void)usr_data;
+    s_btn_act = PET_UI_ACT_FEED;
+}
+
+static void on_btn_double(void *handle, void *usr_data)
+{
+    (void)handle;
+    (void)usr_data;
+    s_btn_act = PET_UI_ACT_SKIN_NEXT;
+}
+
+static void on_btn_long(void *handle, void *usr_data)
+{
+    (void)handle;
+    (void)usr_data;
+    s_btn_act = PET_UI_ACT_SYNC;
+}
+
+static void boot_button_init(void)
+{
+    button_config_t bcfg = {};
+    button_gpio_config_t gcfg = {
+        .gpio_num = BSP_BUTTON_BOOT,
+        .active_level = 0,
+        .enable_power_save = false,
+        .disable_pull = false,
+    };
+    button_handle_t btn = NULL;
+    ESP_ERROR_CHECK(iot_button_new_gpio_device(&bcfg, &gcfg, &btn));
+
+    button_event_args_t largs = {};
+    largs.long_press.press_time = 2000;
+    ESP_ERROR_CHECK(iot_button_register_cb(btn, BUTTON_SINGLE_CLICK, NULL, on_btn_single, NULL));
+    ESP_ERROR_CHECK(iot_button_register_cb(btn, BUTTON_DOUBLE_CLICK, NULL, on_btn_double, NULL));
+    ESP_ERROR_CHECK(iot_button_register_cb(btn, BUTTON_LONG_PRESS_START, &largs, on_btn_long, NULL));
+}
+
 static void watchdog_setup(void)
 {
     esp_task_wdt_config_t cfg = {
@@ -183,7 +300,9 @@ extern "C" void app_main(void)
 
     if (Lvgl_lock(-1) == ESP_OK) {
         pet_ui_init();
-        pet_ui_set_touch_cb(on_touch);
+        pet_ui_set_click_cb(on_pet_click);
+        pet_ui_set_skin_select_cb(on_skin_select);
+        pet_ui_set_menu_cb(do_menu_act);
         Lvgl_unlock();
     }
 
@@ -195,6 +314,12 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(pet_atlas_init());
     pet_anim_init(on_frame);
 
+    if (Lvgl_lock(-1) == ESP_OK) {
+        const pet_atlas_manifest_t *m = pet_atlas_manifest();
+        pet_ui_set_current_pet(m ? m->pet : "");
+        Lvgl_unlock();
+    }
+
     s_status.connected = false;
     ui_update();
 
@@ -203,16 +328,70 @@ extern "C" void app_main(void)
              pet_anim_ready() ? "ready" : "waiting for atlas");
 
     watchdog_setup();
+    boot_button_init();
+    qmi8658_init(&user_i2cbus);
 
-    pet_action_t shown_action = PET_ACTION_IDLE;
+    /* 哨兵初值：保证首轮无条件 set_action，否则无主机时 idle 动画永远不启动 */
+    pet_action_t shown_action = (pet_action_t)0xFF;
     pet_guard_level_t shown_level = PET_GUARD_ACTIVE;
     bool shown_connected = false;
     bool upload_cleared = false;
     uint32_t atlas_seq = pet_link_atlas_seq();
     uint32_t glyph_seq = pet_link_glyph_seq();
+    TickType_t last_pek = 0;
+    /* 初值回拨一个周期，保证开机立刻读一次电量 */
+    TickType_t last_batt = xTaskGetTickCount() - pdMS_TO_TICKS(30000);
+    TickType_t last_imu = 0;
 
     while (1) {
         pet_link_poll(POLL_TIMEOUT_MS);
+
+        /* BOOT 键动作：button 任务投递，这里持 LVGL 锁执行 */
+        int btn_act = s_btn_act;
+        if (btn_act >= 0) {
+            s_btn_act = -1;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                do_menu_act(btn_act);
+                Lvgl_unlock();
+            }
+        }
+
+        /* PWR 键（AXP2101 PEK）短按：息屏/唤醒切换 */
+        if (xTaskGetTickCount() - last_pek >= pdMS_TO_TICKS(200)) {
+            last_pek = xTaskGetTickCount();
+            if (Axp2101_PekShortPressed()) {
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    do_menu_act(s_screen_off ? PET_UI_ACT_WAKE : PET_UI_ACT_SCREEN_OFF);
+                    Lvgl_unlock();
+                }
+            }
+        }
+
+        /* 摇一摇：50ms 轮询加速度，摇动触发跳一下（息屏时顺带唤醒） */
+        if (xTaskGetTickCount() - last_imu >= pdMS_TO_TICKS(50)) {
+            last_imu = xTaskGetTickCount();
+            if (qmi8658_shake_event()) {
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    if (s_screen_off) {
+                        do_menu_act(PET_UI_ACT_WAKE);
+                    }
+                    pet_anim_play_temp("jumping");
+                    pet_ui_toast("Shake!");
+                    Lvgl_unlock();
+                }
+            }
+        }
+
+        /* 每 30s 刷一次顶栏电量 */
+        if (xTaskGetTickCount() - last_batt >= pdMS_TO_TICKS(30000)) {
+            last_batt = xTaskGetTickCount();
+            uint8_t pct = Axp2101_GetBatteryPercent();
+            bool charging = Axp2101_IsCharging();
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_battery(pct, charging);
+                Lvgl_unlock();
+            }
+        }
 
         /* 图集上传期间 Flash 帧数据正在被擦写，必须停掉动画，否则会读到花屏数据 */
         if (pet_atlas_uploading()) {
@@ -228,7 +407,12 @@ extern "C" void app_main(void)
         if (pet_link_atlas_seq() != atlas_seq) {
             atlas_seq = pet_link_atlas_seq();
             pet_anim_init(on_frame);
-            shown_action = PET_ACTION_IDLE;
+            shown_action = (pet_action_t)0xFF;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                const pet_atlas_manifest_t *m = pet_atlas_manifest();
+                pet_ui_set_current_pet(m ? m->pet : "");
+                Lvgl_unlock();
+            }
             ESP_LOGI(TAG, "atlas updated, animation %s",
                      pet_anim_ready() ? "ready" : "unavailable");
         }
@@ -260,10 +444,15 @@ extern "C" void app_main(void)
         }
 
         if (s_tap_pending) {
+            const char *first;
+            const char *second;
+
             s_tap_pending = false;
-            if (!pet_anim_play_once("jumping")) {
-                pet_anim_play_once("waving");
-            }
+            /* 每次点击换一个动作；图集里没有首选动作时退到另一个 */
+            first = s_click_toggle ? "waving" : "jumping";
+            second = s_click_toggle ? "jumping" : "waving";
+            s_click_toggle = !s_click_toggle;
+            pet_anim_play_temp(pet_atlas_find_action(first) ? first : second);
         }
 
         pet_anim_tick();

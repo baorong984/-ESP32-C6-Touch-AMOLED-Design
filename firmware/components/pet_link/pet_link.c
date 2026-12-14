@@ -165,6 +165,16 @@ void pet_link_log(const char *msg)
     pet_link_send(buf);
 }
 
+bool pet_link_send_skin_select(const char *pet)
+{
+    char buf[96];
+
+    snprintf(buf, sizeof(buf),
+             "{\"v\":%d,\"type\":\"skin.select\",\"pet\":\"%s\"}",
+             PET_PROTO_VERSION, pet);
+    return pet_link_send(buf);
+}
+
 static void send_err(const char *reason)
 {
     char buf[96];

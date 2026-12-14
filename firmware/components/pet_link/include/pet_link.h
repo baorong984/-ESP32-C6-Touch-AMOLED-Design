@@ -21,6 +21,9 @@ bool pet_link_send(const char *json_line);
 /* 以协议里的 log 消息上报一行设备日志 */
 void pet_link_log(const char *msg);
 
+/* 请求主机推送指定皮肤图集（菜单-设置里点选时调用） */
+bool pet_link_send_skin_select(const char *pet);
+
 pet_action_t pet_link_action(void);
 const char *pet_action_name(pet_action_t action);
 int64_t pet_link_ms_since_state(void);
