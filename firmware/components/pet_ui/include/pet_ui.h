@@ -35,6 +35,7 @@
 /* 服务格子：3×3 九宫格，最多 9 个 */
 #define PET_UI_SVC_MAX 9
 #define PET_UI_SVC_TAG_MAX 3 /* 2 个 ASCII 字符 + 结束符 */
+#define PET_UI_SVC_ICON_MAX 8 /* 主机下发的图标 key，最长 7 个字符 */
 
 typedef enum {
     PET_ACTION_IDLE = 0,
@@ -74,8 +75,9 @@ typedef enum {
 } pet_svc_state_t;
 
 typedef struct {
-    char tag[PET_UI_SVC_TAG_MAX]; /* 服务 key 的前 2 个字符，大写 ASCII */
-    uint8_t state;                /* pet_svc_state_t */
+    char tag[PET_UI_SVC_TAG_MAX];  /* 服务 key 的前 2 个字符，大写 ASCII */
+    char icon[PET_UI_SVC_ICON_MAX]; /* 图标 key，空串表示主机没给 */
+    uint8_t state;                 /* pet_svc_state_t */
     uint16_t latency_ms;
 } pet_svc_item_t;
 

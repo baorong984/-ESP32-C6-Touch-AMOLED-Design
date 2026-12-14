@@ -53,21 +53,22 @@
 | `cpu.cores` | int | 逻辑核心数 |
 | `mem.pct` | int | 内存占用 0..100 |
 | `mem.used_mb` / `total_mb` | int | 已用 / 总量，单位 MB（**不要传字节**，单行 JSON 走 `uint32` 解析会溢出） |
-| `gpu.ok` | bool | `false` 时设备把 GPU 卡片显示为 `N/A`，其余 GPU 字段忽略 |
+| `gpu.ok` | bool | `false` 时设备把 GPU 与 VRAM 两张卡片显示为 `N/A`，其余 GPU 字段忽略 |
 | `gpu.pct` | int | GPU 占用 0..100 |
-| `gpu.vram_used_mb` / `vram_total_mb` | int | 显存已用 / 总量，单位 MB |
+| `gpu.vram_used_mb` / `vram_total_mb` | int | 显存已用 / 总量，单位 MB。**没有 `vram_pct` 字段**：设备自己按 `used/total` 折算成百分比，`total_mb` 为 0 时 VRAM 卡显示 `N/A` |
 | `gpu.temp` | int | 温度，摄氏度 |
 | `gpu.power` | int | 功耗，瓦 |
 
-主机建议 3s 一帧（与采样节拍一致）。设备超过 15s 未收到 `sys` 时把三张卡片回落到占位 `N/A`，
+面板 1 是 2×2 四张环形进度卡（CPU / MEM / GPU / VRAM），环按占用率着色：≥90 红、≥70 黄、其余绿，
+中心显示百分比数字。主机建议 3s 一帧（与采样节拍一致）。设备超过 15s 未收到 `sys` 时把四张卡片回落到占位 `N/A`，
 **不触发** §6 的断连降亮与熄屏——那两条规则只认 `state`。
 
 ### 2.4 svc（被监控服务，面板 2）
 
 ```json
 {"v":1,"type":"svc","up":2,"total":3,
- "items":[{"tag":"AP","state":1,"ms":42},
-          {"tag":"DB","state":0,"ms":0},
+ "items":[{"tag":"AP","icon":"api","state":1,"ms":42},
+          {"tag":"DB","icon":"db","state":0,"ms":0},
           {"tag":"WB","state":2,"ms":0}]}
 ```
 
@@ -75,11 +76,15 @@
 |---|---|---|
 | `up` / `total` | int | 汇总：在线数 / 总数，显示在面板顶部 |
 | `items[].tag` | string | 服务标识，取服务 key 的**前 2 个字符大写 ASCII**。设备只保留前 2 个字符 |
+| `items[].icon` | string | 图标 key，最长 7 个字符，对应 §2.11 下发的位图。缺省或设备尚未缓存时该格只显示 `tag` |
 | `items[].state` | int | `0` = down（红），`1` = up（绿），`2` = disabled（灰） |
 | `items[].ms` | int | 延迟毫秒数；`state` 不为 1 时设备不显示该值 |
 
 设备按 3×3 九宫格显示，**最多 9 条**；超出部分由主机先按"异常优先、再按原序"截断，
-`up`/`total` 仍报真实总数。面板 2 全 ASCII，不占用设备的中文字形缓存。
+`up`/`total` 仍报真实总数。每格是"图标 + 2 字符标识 + 状态文字"，图标与状态文字按 `state` 着色
+（绿 / 红 / 灰），卡片底色不变。面板 2 全 ASCII，不占用设备的中文字形缓存。
+
+设备收到 `svc` 后会检查每个 `icon` key 是否已缓存，缺的会发 `icon.req`（见 §3），同一个 key 只请求一次。
 
 主机建议 10s 一帧（与探活节拍一致）。设备超过 30s 未收到 `svc` 时清空九宫格。
 
@@ -180,16 +185,39 @@
 `y = h - base_line` 处，并上报 `ofs_y = -base_line`。画布高度 `h` 按这批字形里最高的墨迹取
 （思源黑体 24px 约 28 行），不要写死成字号。
 
+### 2.11 icon（服务图标下发）
+
+面板 2 的图标是主机下发的**单色 A8 蒙版**（40×40，`0xFF` 为不透明），设备按服务状态着色，
+所以主机只要给形状，不用管颜色。图标存在设备 RAM 缓存里（最多 12 个 key，共约 19KB）。
+
+```json
+{"v":1,"type":"icon","seq":0,"key":"api","len":1600,"crc":1234567890}
+```
+
+紧跟 **1600 字节** A8 位图（行优先，原点在左上角），随后一个 `\n`。
+
+| 字段 | 说明 |
+|---|---|
+| `key` | 图标 key，最长 7 个字符，与 `svc.items[].icon` 对应。**必须唯一**：同 key 会覆盖缓存里的旧位图 |
+| `len` | 必须等于 `ready.icon.size²`（当前 1600），不符回复 `err(badfield)` |
+| `crc` | 1600 字节的 CRC-32 |
+
+- 校验通过 → 存入缓存并回复 `ack`；CRC 不符 → `nack(crc)`；缓存满且 key 不在里面 → `nack(full)`。
+- 图标不分块，也没有 `begin` / `commit`：一条消息发完一个图标。仍按 stop-and-wait，发完等 `ack` 再发下一个。
+- 图标到货后设备会重画面板 2，主机不需要重发 `svc`。
+- 缓存满时主机应改用新的 key 或减少服务条目，设备不会自动淘汰旧图标。
+
 ## 3. 设备 → 主机
 
 | 消息 | 示例 | 说明 |
 |---|---|---|
-| `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限 |
+| `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32},"icon":{"size":40,"max":12}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限。`icon.size` 是图标边长（字节数 = `size²`），`icon.max` 是缓存槽数 |
 | `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现缺字时，请求**固定文案 + 当前标签用到的全部中文字形**（不只缺的），因为 `glyph.begin` 会清空缓存；主机应整批下发 |
+| `icon.req` | `{"v":1,"type":"icon.req","keys":["api","db"]}` | 设备在 `svc` 里见到未缓存的 `icon` key 时请求对应位图（按 §2.11 下发）。同一个 key 在一次主机会话内只请求一次；设备应答 `hello` 后会重新允许请求 |
 | `skin.select` | `{"v":1,"type":"skin.select","pet":"bamboo"}` | 设备请求主机推送指定皮肤图集：顶栏下拉菜单 → 设置 → 点选皮肤，或"换肤"磁贴轮换到下一个皮肤时发送；未连接主机时设备只提示"未连接"、不发这条消息。主机应从皮肤目录取同名图集，按 `atlas.begin` / `atlas.chunk` / `atlas.commit` 整只下发；设备收到新图集后更新当前皮肤并结束"同步中"状态 |
 | `panel` | `{"v":1,"type":"panel","idx":1}` | 设备上报当前面板（开机发一次 `idx:0`，之后每次切换都发，**应答 `hello` 时也会重发**）。主机据此开关 `sys` / `svc` 推送，见 §2.5 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
-| `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
+| `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` / `full` |
 | `err` | `{"v":1,"type":"err","reason":"badjson"}` | 协议错误，`reason` 取值见下 |
 | `pong` | `{"v":1,"type":"pong"}` | 响应 ping |
 | `log` | `{"v":1,"type":"log","level":"info","msg":"..."}` | 设备日志，便于主机侧排障。屏幕状态变化时固定发 `screen=active\|dim\|off on=<亮屏秒数>` |

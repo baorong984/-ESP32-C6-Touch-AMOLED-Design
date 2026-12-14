@@ -17,6 +17,7 @@
 #include "pet_atlas.h"
 #include "pet_font.h"
 #include "pet_guard.h"
+#include "pet_icon.h"
 #include "pet_link.h"
 #include "pet_ui.h"
 #include "power_bsp.h"
@@ -415,6 +416,7 @@ extern "C" void app_main(void)
     pet_guard_init(&kGuardOps);
 
     pet_font_init();
+    pet_icon_init();
     ui_apply_font();
 
     ESP_ERROR_CHECK(pet_atlas_init());
@@ -448,6 +450,7 @@ extern "C" void app_main(void)
     bool upload_cleared = false;
     uint32_t atlas_seq = pet_link_atlas_seq();
     uint32_t glyph_seq = pet_link_glyph_seq();
+    uint32_t icon_seq = pet_icon_seq();
     TickType_t last_pek = 0;
     /* 初值回拨一个周期，保证开机立刻读一次电量 */
     TickType_t last_batt = xTaskGetTickCount() - pdMS_TO_TICKS(30000);
@@ -532,6 +535,16 @@ extern "C" void app_main(void)
             ui_apply_font();
             ui_update();
             ESP_LOGI(TAG, "glyphs updated");
+        }
+
+        /* 图标到货后重画服务格：svc 数据没变，LVGL 不会自己重绘 */
+        if (pet_icon_seq() != icon_seq) {
+            icon_seq = pet_icon_seq();
+            if (s_svc_shown && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_svc(&s_svc);
+                Lvgl_unlock();
+            }
+            ESP_LOGI(TAG, "icons updated");
         }
 
         if (s_dirty) {

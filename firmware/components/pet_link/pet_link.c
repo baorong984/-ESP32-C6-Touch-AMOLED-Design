@@ -12,6 +12,7 @@
 #include "pet_atlas.h"
 #include "pet_crc.h"
 #include "pet_font.h"
+#include "pet_icon.h"
 
 static const char *TAG = "pet_link";
 
@@ -35,6 +36,7 @@ typedef enum {
     CHUNK_NONE = 0,
     CHUNK_ATLAS,
     CHUNK_GLYPHS,
+    CHUNK_ICON,
 } chunk_target_t;
 
 static pet_link_state_cb_t s_on_state;
@@ -57,6 +59,10 @@ static size_t s_line_len;
 static bool s_line_overflow;
 static uint8_t s_rx[READ_CHUNK];
 
+/* 已经向主机要过的图标 key：主机不响应时不能每帧都再要一遍 */
+static char s_icon_req[PET_ICON_MAX][PET_ICON_KEY_MAX];
+static size_t s_icon_req_count;
+
 static struct {
     bool active;
     bool expect_nl;
@@ -68,6 +74,7 @@ static struct {
     uint32_t seq;
     uint32_t crc;
     int64_t last_us;
+    char key[PET_ICON_KEY_MAX];
     uint8_t buf[PET_CHUNK_MAX];
 } s_chunk;
 
@@ -235,17 +242,73 @@ static void send_ready(void)
 {
     const pet_atlas_manifest_t *m = pet_atlas_manifest();
     const lv_font_t *font = pet_font_get();
-    char buf[256];
+    char buf[320];
 
     snprintf(buf, sizeof(buf),
              "{\"v\":%d,\"type\":\"ready\",\"fw\":\"0.1.0\",\"proto\":%d,"
              "\"pet\":\"%s\",\"atlas_crc\":%u,"
              "\"font\":{\"size\":%d,\"line_height\":%d,\"base_line\":%d,"
-             "\"glyph_h_max\":%d}}",
+             "\"glyph_h_max\":%d},"
+             "\"icon\":{\"size\":%d,\"max\":%d}}",
              PET_PROTO_VERSION, PET_PROTO_VERSION, m ? m->pet : "",
              m ? (unsigned)m->crc : 0u, PET_FONT_SIZE_MAX,
              (int)font->line_height, (int)font->base_line,
-             PET_FONT_GLYPH_H_MAX);
+             PET_FONT_GLYPH_H_MAX, PET_ICON_SIZE, PET_ICON_MAX);
+    pet_link_send(buf);
+}
+
+/* key 会原样拼进 JSON：只接受可打印 ASCII，且不能带引号和反斜杠 */
+static bool icon_key_ok(const char *key)
+{
+    size_t n = strlen(key);
+
+    if (n == 0 || n >= PET_ICON_KEY_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (key[i] < 0x21 || key[i] > 0x7E || key[i] == '"' || key[i] == '\\') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* svc 里引用了但缓存里没有的图标，一次性批量向主机要 */
+static void request_missing_icons(const pet_svc_t *svc)
+{
+    char buf[256];
+    int pos = snprintf(buf, sizeof(buf),
+                       "{\"v\":%d,\"type\":\"icon.req\",\"keys\":[",
+                       PET_PROTO_VERSION);
+    bool any = false;
+
+    for (uint8_t i = 0; i < svc->count; i++) {
+        const char *key = svc->items[i].icon;
+        bool asked = false;
+
+        if (!icon_key_ok(key) || pet_icon_get(key)) {
+            continue;
+        }
+        for (size_t j = 0; j < s_icon_req_count; j++) {
+            if (strcmp(s_icon_req[j], key) == 0) {
+                asked = true;
+                break;
+            }
+        }
+        if (asked || s_icon_req_count >= PET_ICON_MAX) {
+            continue;
+        }
+        copy_str(s_icon_req[s_icon_req_count++], PET_ICON_KEY_MAX, key);
+
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "%s\"%s\"", any ? "," : "",
+                        key);
+        any = true;
+    }
+
+    if (!any) {
+        return;
+    }
+    snprintf(buf + pos, sizeof(buf) - pos, "]}");
     pet_link_send(buf);
 }
 
@@ -437,6 +500,7 @@ static void handle_svc(const cJSON *root)
         cJSON_ArrayForEach(item, items) {
             pet_svc_item_t *out;
             const cJSON *tag;
+            const cJSON *icon;
 
             if (svc.count >= PET_UI_SVC_MAX) {
                 break;
@@ -447,6 +511,10 @@ static void handle_svc(const cJSON *root)
                 /* copy_str 按 char[3] 截断，设备侧同样只留 2 个字符 */
                 copy_str(out->tag, sizeof(out->tag), tag->valuestring);
             }
+            icon = cJSON_GetObjectItemCaseSensitive(item, "icon");
+            if (cJSON_IsString(icon) && icon->valuestring) {
+                copy_str(out->icon, sizeof(out->icon), icon->valuestring);
+            }
             out->state = (uint8_t)json_u16(item, "state");
             out->latency_ms = json_u16(item, "ms");
         }
@@ -456,6 +524,7 @@ static void handle_svc(const cJSON *root)
     if (s_on_svc) {
         s_on_svc(&svc);
     }
+    request_missing_icons(&svc);
 }
 
 static void handle_atlas_begin(const cJSON *root)
@@ -594,6 +663,31 @@ static void handle_glyph_chunk(const cJSON *root)
     start_chunk(root, CHUNK_GLYPHS, s_glyph_bytes);
 }
 
+/* 图标只有 1600 字节，整块一次发完：不能走 start_chunk 的扇区对齐规则 */
+static void handle_icon(const cJSON *root)
+{
+    const cJSON *key = cJSON_GetObjectItemCaseSensitive(root, "key");
+    uint32_t len = json_u32(root, "len");
+
+    if (!cJSON_IsString(key) || !key->valuestring ||
+        !icon_key_ok(key->valuestring) ||
+        len != (uint32_t)PET_ICON_SIZE * PET_ICON_SIZE) {
+        send_err("badfield");
+        return;
+    }
+
+    copy_str(s_chunk.key, sizeof(s_chunk.key), key->valuestring);
+    s_chunk.target = CHUNK_ICON;
+    s_chunk.len = len;
+    s_chunk.pos = 0;
+    s_chunk.offset = 0;
+    s_chunk.total = len;
+    s_chunk.seq = json_u32(root, "seq");
+    s_chunk.crc = json_u32(root, "crc");
+    s_chunk.last_us = esp_timer_get_time();
+    s_chunk.active = true;
+}
+
 static void handle_atlas_commit(const cJSON *root)
 {
     esp_err_t err = pet_atlas_commit(json_u32(root, "crc"));
@@ -634,13 +728,16 @@ static void finish_chunk(void)
 
     if (s_chunk.target == CHUNK_ATLAS) {
         ok = pet_atlas_write(s_chunk.offset, s_chunk.buf, s_chunk.len) == ESP_OK;
+    } else if (s_chunk.target == CHUNK_ICON) {
+        ok = pet_icon_store(s_chunk.key, s_chunk.buf, s_chunk.len);
     } else {
         ok = pet_font_write(s_chunk.offset, s_chunk.buf, s_chunk.len);
     }
 
     if (!ok) {
         ESP_LOGE(TAG, "write failed at %u", (unsigned)s_chunk.offset);
-        send_nack(s_chunk.seq, "flash", 0, 0);
+        send_nack(s_chunk.seq, s_chunk.target == CHUNK_ICON ? "full" : "flash",
+                  0, 0);
         return;
     }
     send_ack(s_chunk.seq);
@@ -696,9 +793,13 @@ static void handle_line(void)
         handle_glyph_chunk(root);
     } else if (type_str && strcmp(type_str, "glyph.commit") == 0) {
         handle_glyph_commit(root);
+    } else if (type_str && strcmp(type_str, "icon") == 0) {
+        handle_icon(root);
     } else if (type_str && strcmp(type_str, "ping") == 0) {
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
+        /* 新主机会话：允许重新要一遍之前没应答的图标 */
+        s_icon_req_count = 0;
         send_ready();
         send_panel();
     } else {
@@ -758,6 +859,7 @@ void pet_link_init(pet_link_state_cb_t on_state)
     s_chunk.expect_nl = false;
     s_chunk.target = CHUNK_NONE;
     s_glyph_bytes = 0;
+    s_icon_req_count = 0;
     s_last_label[0] = '\0';
     s_glyph_saturated = false;
     s_last_state_us = esp_timer_get_time();

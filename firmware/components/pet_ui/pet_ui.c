@@ -5,6 +5,7 @@
 
 #include "pet_font.h"
 #include "pet_font_noto.h"
+#include "pet_icon.h"
 
 #define COL_COUNT 4
 #define BAR_TEXT_Y 12
@@ -26,24 +27,20 @@
 #define PANEL_DOT_STEP 18
 #define PANEL_DOT_SIZE 8
 
-/* 面板 1（桥接机资源）：三张横条卡片 */
+/* 面板 1（桥接机资源）：2×2 四张环形进度卡 */
 #define SYS_CARD_X 8
-#define SYS_CARD_W (PET_UI_SCREEN_W - 16)
-#define SYS_CARD_H 128
+#define SYS_CARD_W 226
+#define SYS_CARD_H 200
 #define SYS_CARD_GAP 12
 #define SYS_CARD_Y0 56
 #define SYS_TITLE_X 16
 #define SYS_TITLE_Y 12
-#define SYS_VALUE_W 180
-#define SYS_BAR_X 16
-#define SYS_BAR_Y 74
-#define SYS_BAR_W (SYS_CARD_W - 32)
-#define SYS_BAR_H 14
-#define SYS_SUB_X 16
-#define SYS_SUB_Y 98
-#define SYS_ROWS 3
+#define SYS_ARC_SIZE 124
+#define SYS_ARC_W 14
+#define SYS_SUB_Y 168
+#define SYS_ROWS 4
 
-/* 面板 2（服务状态）：汇总行 + 3×3 九宫格 */
+/* 面板 2（服务状态）：汇总行 + 3×3 图标格 */
 #define SVC_SUM_Y 58
 #define SVC_SUM_DOT_X 16
 #define SVC_SUM_TEXT_X 36
@@ -52,11 +49,10 @@
 #define SVC_CELL_W 146
 #define SVC_CELL_H 116
 #define SVC_CELL_GAP 11
-#define SVC_CELL_DOT_X 14
-#define SVC_CELL_DOT_Y 14
 #define SVC_CELL_DOT_SIZE 10
-#define SVC_CELL_TAG_Y 36
-#define SVC_CELL_MS_Y 88
+#define SVC_CELL_ICON_Y 10
+#define SVC_CELL_TAG_Y 54
+#define SVC_CELL_MS_Y 92
 
 #define CARD_PAD 14
 #define CARD_COLOR 0x1C1C1E
@@ -85,7 +81,7 @@ static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作
 static const char *const kDisconnected = "未连接";
 
 /* 面板 1/2 文案全部 ASCII：不占主机下发的 32 个字形名额 */
-static const char *const kSysTitles[SYS_ROWS] = {"CPU", "MEM", "GPU"};
+static const char *const kSysTitles[SYS_ROWS] = {"CPU", "MEM", "GPU", "VRAM"};
 static const char *const kNoData = "N/A";
 
 static lv_obj_t *root;
@@ -97,16 +93,16 @@ static lv_obj_t *panel[PET_UI_PANEL_COUNT];
 static int s_panel;
 static void (*s_panel_cb)(int);
 
-/* 面板 1：三张卡片的数值、进度条、副标题 */
+/* 面板 1：四张环形卡的标题、环、中心数值、副标题 */
 static lv_obj_t *sys_value[SYS_ROWS];
-static lv_obj_t *sys_bar[SYS_ROWS];
+static lv_obj_t *sys_arc[SYS_ROWS];
 static lv_obj_t *sys_sub[SYS_ROWS];
 
-/* 面板 2：汇总行与九宫格格子 */
+/* 面板 2：汇总行与图标格 */
 static lv_obj_t *svc_sum_dot;
 static lv_obj_t *svc_sum_text;
 static lv_obj_t *svc_cell[PET_UI_SVC_MAX];
-static lv_obj_t *svc_state_dot[PET_UI_SVC_MAX];
+static lv_obj_t *svc_icon[PET_UI_SVC_MAX];
 static lv_obj_t *svc_tag[PET_UI_SVC_MAX];
 static lv_obj_t *svc_ms[PET_UI_SVC_MAX];
 
@@ -715,9 +711,11 @@ static void build_panel_pet(lv_obj_t *parent)
 static void build_panel_sys(lv_obj_t *parent)
 {
     for (int i = 0; i < SYS_ROWS; i++) {
-        int y = SYS_CARD_Y0 + i * (SYS_CARD_H + SYS_CARD_GAP);
-        lv_obj_t *card = make_plain(parent, SYS_CARD_X, y, SYS_CARD_W,
-                                    SYS_CARD_H);
+        int col = i % 2;
+        int row = i / 2;
+        int x = SYS_CARD_X + col * (SYS_CARD_W + SYS_CARD_GAP);
+        int y = SYS_CARD_Y0 + row * (SYS_CARD_H + SYS_CARD_GAP);
+        lv_obj_t *card = make_plain(parent, x, y, SYS_CARD_W, SYS_CARD_H);
         lv_obj_t *title;
 
         lv_obj_set_style_radius(card, CARD_RADIUS, LV_PART_MAIN);
@@ -730,29 +728,29 @@ static void build_panel_sys(lv_obj_t *parent)
         lv_obj_set_style_text_font(title, &noto_24, LV_PART_MAIN);
         lv_label_set_text(title, kSysTitles[i]);
 
-        sys_value[i] = make_label(card, SYS_CARD_W - SYS_VALUE_W - 16, 4,
-                                  SYS_VALUE_W, COLOR_TEXT);
-        lv_obj_set_style_text_align(sys_value[i], LV_TEXT_ALIGN_RIGHT,
-                                    LV_PART_MAIN);
+        sys_arc[i] = lv_arc_create(card);
+        lv_obj_set_pos(sys_arc[i], (SYS_CARD_W - SYS_ARC_SIZE) / 2, 36);
+        lv_obj_set_size(sys_arc[i], SYS_ARC_SIZE, SYS_ARC_SIZE);
+        lv_obj_clear_flag(sys_arc[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_arc_set_range(sys_arc[i], 0, 100);
+        lv_arc_set_value(sys_arc[i], 0);
+        /* 整圈环，起点转到 12 点方向 */
+        lv_arc_set_rotation(sys_arc[i], 270);
+        lv_arc_set_bg_angles(sys_arc[i], 0, 360);
+        lv_obj_remove_style(sys_arc[i], NULL, LV_PART_KNOB);
+        lv_obj_set_style_arc_width(sys_arc[i], SYS_ARC_W, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(sys_arc[i], lv_color_hex(COLOR_TRACK),
+                                   LV_PART_MAIN);
+        lv_obj_set_style_arc_width(sys_arc[i], SYS_ARC_W, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(sys_arc[i], lv_color_hex(COLOR_SECONDARY),
+                                   LV_PART_INDICATOR);
+
+        sys_value[i] = make_label(sys_arc[i], 0, 0, SYS_ARC_SIZE, COLOR_TEXT);
         lv_obj_set_style_text_font(sys_value[i], &noto_48, LV_PART_MAIN);
         lv_label_set_text(sys_value[i], "--");
+        lv_obj_align(sys_value[i], LV_ALIGN_CENTER, 0, 0);
 
-        sys_bar[i] = lv_bar_create(card);
-        lv_obj_set_pos(sys_bar[i], SYS_BAR_X, SYS_BAR_Y);
-        lv_obj_set_size(sys_bar[i], SYS_BAR_W, SYS_BAR_H);
-        lv_bar_set_range(sys_bar[i], 0, 100);
-        lv_bar_set_value(sys_bar[i], 0, LV_ANIM_OFF);
-        lv_obj_set_style_radius(sys_bar[i], SYS_BAR_H / 2, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_TRACK),
-                                  LV_PART_MAIN);
-        lv_obj_set_style_radius(sys_bar[i], SYS_BAR_H / 2, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_SECONDARY),
-                                  LV_PART_INDICATOR);
-
-        sys_sub[i] = make_label(card, SYS_SUB_X, SYS_SUB_Y, SYS_BAR_W,
-                                COLOR_MUTED);
-        lv_obj_set_style_text_align(sys_sub[i], LV_TEXT_ALIGN_LEFT,
-                                    LV_PART_MAIN);
+        sys_sub[i] = make_label(card, 0, SYS_SUB_Y, SYS_CARD_W, COLOR_MUTED);
         lv_obj_set_style_text_font(sys_sub[i], &lv_font_montserrat_14,
                                    LV_PART_MAIN);
         lv_label_set_text(sys_sub[i], kNoData);
@@ -786,14 +784,14 @@ static void build_panel_svc(lv_obj_t *parent)
                                   LV_PART_MAIN);
         lv_obj_set_style_bg_opa(svc_cell[i], LV_OPA_COVER, LV_PART_MAIN);
 
-        svc_state_dot[i] = make_plain(svc_cell[i], SVC_CELL_DOT_X,
-                                      SVC_CELL_DOT_Y, SVC_CELL_DOT_SIZE,
-                                      SVC_CELL_DOT_SIZE);
-        lv_obj_set_style_radius(svc_state_dot[i], LV_RADIUS_CIRCLE,
-                                LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(svc_state_dot[i], LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_bg_color(svc_state_dot[i],
-                                  lv_color_hex(COLOR_SECONDARY), LV_PART_MAIN);
+        /* 主机下发的单色蒙版，按服务状态着色；没下发时隐藏，只留 2 字符标识 */
+        svc_icon[i] = lv_image_create(svc_cell[i]);
+        lv_obj_set_pos(svc_icon[i], (SVC_CELL_W - PET_ICON_SIZE) / 2,
+                       SVC_CELL_ICON_Y);
+        lv_obj_set_size(svc_icon[i], PET_ICON_SIZE, PET_ICON_SIZE);
+        lv_obj_set_style_image_recolor_opa(svc_icon[i], LV_OPA_COVER,
+                                           LV_PART_MAIN);
+        lv_obj_set_hidden(svc_icon[i], true);
 
         svc_tag[i] = make_label(svc_cell[i], 0, SVC_CELL_TAG_Y, SVC_CELL_W,
                                 COLOR_TEXT);
@@ -1095,14 +1093,14 @@ static void set_sys_row(int i, bool have, uint8_t pct, const char *sub)
     char buf[16];
 
     /* 大号数字用 noto_48，它只有数字字形，百分号会显示成方框；
-       百分比由下面的进度条表达，数字后面不加 % */
+       百分比由环形进度表达，数字后面不加 % */
     if (!have) {
         lv_label_set_text(sys_value[i], "--");
         lv_obj_set_style_text_color(sys_value[i], lv_color_hex(COLOR_MUTED),
                                     LV_PART_MAIN);
-        lv_bar_set_value(sys_bar[i], 0, LV_ANIM_OFF);
-        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_SECONDARY),
-                                  LV_PART_INDICATOR);
+        lv_arc_set_value(sys_arc[i], 0);
+        lv_obj_set_style_arc_color(sys_arc[i], lv_color_hex(COLOR_SECONDARY),
+                                   LV_PART_INDICATOR);
         lv_label_set_text(sys_sub[i], kNoData);
         return;
     }
@@ -1111,9 +1109,21 @@ static void set_sys_row(int i, bool have, uint8_t pct, const char *sub)
     lv_label_set_text(sys_value[i], buf);
     lv_obj_set_style_text_color(sys_value[i], lv_color_hex(COLOR_TEXT),
                                 LV_PART_MAIN);
-    lv_bar_set_value(sys_bar[i], pct, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(sys_bar[i], pct_color(pct), LV_PART_INDICATOR);
+    lv_arc_set_value(sys_arc[i], pct);
+    lv_obj_set_style_arc_color(sys_arc[i], pct_color(pct), LV_PART_INDICATOR);
     lv_label_set_text(sys_sub[i], sub);
+}
+
+/* 主机只给显存用量，百分比自己算；总量为 0 时按无数据处理 */
+static uint8_t vram_pct(const pet_sys_t *sys)
+{
+    uint32_t pct;
+
+    if (sys->vram_total_mb == 0) {
+        return 0;
+    }
+    pct = (uint32_t)(((uint64_t)sys->vram_used_mb * 100) / sys->vram_total_mb);
+    return pct > 100 ? 100 : (uint8_t)pct;
 }
 
 void pet_ui_set_sys(const pet_sys_t *sys)
@@ -1136,13 +1146,17 @@ void pet_ui_set_sys(const pet_sys_t *sys)
 
     if (!sys->gpu_ok) {
         set_sys_row(2, false, 0, NULL);
+        set_sys_row(3, false, 0, NULL);
         return;
     }
-    snprintf(sub, sizeof(sub), "%lu / %lu MB  %d C  %u W",
-             (unsigned long)sys->vram_used_mb,
-             (unsigned long)sys->vram_total_mb, (int)sys->gpu_temp_c,
+
+    snprintf(sub, sizeof(sub), "%d C  %u W", (int)sys->gpu_temp_c,
              (unsigned)sys->gpu_power_w);
     set_sys_row(2, true, sys->gpu_pct, sub);
+
+    snprintf(sub, sizeof(sub), "%lu / %lu MB", (unsigned long)sys->vram_used_mb,
+             (unsigned long)sys->vram_total_mb);
+    set_sys_row(3, sys->vram_total_mb > 0, vram_pct(sys), sub);
 }
 
 void pet_ui_set_svc(const pet_svc_t *svc)
@@ -1169,7 +1183,8 @@ void pet_ui_set_svc(const pet_svc_t *svc)
 
     for (int i = 0; i < PET_UI_SVC_MAX; i++) {
         const pet_svc_item_t *it;
-        uint32_t dot;
+        const lv_image_dsc_t *icon;
+        uint32_t color;
 
         if (i >= svc->count) {
             lv_obj_set_hidden(svc_cell[i], true);
@@ -1178,12 +1193,20 @@ void pet_ui_set_svc(const pet_svc_t *svc)
         it = &svc->items[i];
         lv_obj_set_hidden(svc_cell[i], false);
 
-        dot = it->state == PET_SVC_UP
-                  ? COLOR_RUNNING
-                  : (it->state == PET_SVC_DISABLED ? COLOR_SECONDARY
-                                                   : COLOR_ERROR);
-        lv_obj_set_style_bg_color(svc_state_dot[i], lv_color_hex(dot),
-                                  LV_PART_MAIN);
+        color = it->state == PET_SVC_UP
+                    ? COLOR_RUNNING
+                    : (it->state == PET_SVC_DISABLED ? COLOR_SECONDARY
+                                                     : COLOR_ERROR);
+
+        icon = pet_icon_get(it->icon);
+        if (icon) {
+            lv_image_set_src(svc_icon[i], icon);
+            lv_obj_set_style_image_recolor(svc_icon[i], lv_color_hex(color),
+                                           LV_PART_MAIN);
+            lv_obj_set_hidden(svc_icon[i], false);
+        } else {
+            lv_obj_set_hidden(svc_icon[i], true);
+        }
 
         lv_label_set_text(svc_tag[i], it->tag[0] ? it->tag : "--");
 
@@ -1195,6 +1218,8 @@ void pet_ui_set_svc(const pet_svc_t *svc)
             snprintf(buf, sizeof(buf), "DOWN");
         }
         lv_label_set_text(svc_ms[i], buf);
+        lv_obj_set_style_text_color(svc_ms[i], lv_color_hex(color),
+                                    LV_PART_MAIN);
     }
 }
 

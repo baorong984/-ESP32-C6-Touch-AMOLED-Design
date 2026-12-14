@@ -110,10 +110,10 @@ python tools\pet_smoke.py --port COMx --atlas-file tools\out\<pet>
 | 项 | 怎么确认 | 不对时改哪里 |
 |---|---|---|
 | 颜色（红蓝反） | 预览图与真机对比 | `CONFIG_LV_COLOR_FORMAT_RGB565_SWAPPED`（D11） |
-| 屏幕方向/镜像 | 文字是否正向 | 面板 `Set_Rotate` / 触摸 `swap_xy`、`mirror_*` |
+| 屏幕方向/镜像 | 文字是否正向 | 面板 `Set_Rotation` / 触摸 `swap_xy`、`mirror_*` |
 | 触摸坐标 | 点桌宠四角 | 同上 |
 | 背光与熄屏 | 降亮/熄屏是否生效 | `DisplayPort::Set_Backlight`、`esp_lcd_panel_disp_on_off` |
-| 自动旋转（0°/180°） | 把板子倒过来，约 1s 后画面是否转正、触摸是否跟着对；平放桌面是否不乱翻 | MADCTL 值在 `display_bsp.cpp` 的 `Set_Flip180`；IMU 轴向在 `main.cpp` 的 `ROT_UP_AXIS` / `ROT_UP_SIGN`（串口日志会打印 `rotate 180 (ax=.. ay=.. az=..)`） |
+| 屏幕方向（四向手动，已放弃自动旋转） | 菜单点 `ROT` 逐档转 90°：画面正不正、能否从屏幕顶端下拉面板、点四角时宠物在哪个角跳 | MADCTL 与触摸两张实测表在 `display_bsp.cpp` 的 `Set_Rotation`（`kMadctl` / `kTouch`）；换向后的整屏重绘在 `main.cpp` 的 `do_menu_act` |
 | 堆占用 | 第 9 步 | 任务栈、绘制缓冲行数 |
 | 帧率 | 第 9 步 | IRAM 开关、帧缓冲方案 |
 

@@ -30,12 +30,14 @@ add_executable(pet_sim
     ${FW_COMPONENTS}/pet_font/noto_24.c
     ${FW_COMPONENTS}/pet_font/noto_32.c
     ${FW_COMPONENTS}/pet_font/noto_48.c
+    ${FW_COMPONENTS}/pet_icon/pet_icon.c
     ${FW_COMPONENTS}/pet_crc/pet_crc.c
     ${FW_COMPONENTS}/pet_guard/pet_guard.c)
 
 target_include_directories(pet_sim PRIVATE
     ${FW_COMPONENTS}/pet_ui/include
     ${FW_COMPONENTS}/pet_font/include
+    ${FW_COMPONENTS}/pet_icon/include
     ${FW_COMPONENTS}/pet_crc/include
     ${FW_COMPONENTS}/pet_guard/include)
 
