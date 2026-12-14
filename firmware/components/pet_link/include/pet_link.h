@@ -9,12 +9,19 @@
 #define PET_CHUNK_MAX 4096
 
 typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
+typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
+typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 void pet_link_init(pet_link_state_cb_t on_state);
+
+/* 面板 1/2 数据回调；主机按当前面板按需推送，没推的面板不会回调 */
+void pet_link_set_sys_cb(pet_link_sys_cb_t cb);
+void pet_link_set_svc_cb(pet_link_svc_cb_t cb);
+
 void pet_link_poll(uint32_t timeout_ms);
 bool pet_link_send(const char *json_line);
 
@@ -24,9 +31,14 @@ void pet_link_log(const char *msg);
 /* 请求主机推送指定皮肤图集（菜单-设置里点选时调用） */
 bool pet_link_send_skin_select(const char *pet);
 
+/* 上报当前面板，主机据此开关对应面板的数据推送 */
+bool pet_link_send_panel(int idx);
+
 pet_action_t pet_link_action(void);
 const char *pet_action_name(pet_action_t action);
 int64_t pet_link_ms_since_state(void);
+int64_t pet_link_ms_since_sys(void);
+int64_t pet_link_ms_since_svc(void);
 uint32_t pet_link_state_seq(void);
 uint32_t pet_link_atlas_seq(void);
 uint32_t pet_link_glyph_seq(void);

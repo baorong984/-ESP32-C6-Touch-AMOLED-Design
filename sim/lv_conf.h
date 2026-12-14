@@ -7,7 +7,7 @@
 
 /* 与固件 sdkconfig.defaults 的 CONFIG_LV_MEM_SIZE 保持一致：
    缩小 LVGL 静态池后，预览器跑全部场景即可确认渲染不会因池太小而分配失败。 */
-#define LV_MEM_SIZE (32 * 1024U)
+#define LV_MEM_SIZE (64 * 1024U)
 
 #define LV_FONT_MONTSERRAT_12 1
 #define LV_FONT_MONTSERRAT_14 1

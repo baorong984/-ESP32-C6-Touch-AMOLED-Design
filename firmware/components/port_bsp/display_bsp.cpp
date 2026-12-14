@@ -145,16 +145,34 @@ void DisplayPort::Set_Madctl(uint8_t madctl) {
     esp_lcd_panel_io_tx_param(io_handle, CMD, &madctl, 1);
 }
 
-void DisplayPort::Set_Flip180(bool flipped) {
-    /* 驱动不支持 swap_xy / mirror_y，只能直接写 MADCTL：
-       开机值 0x30（MV+ML），180° 再置 MY(0x80)+MX(0x40) → 0xF0。
-       屏是 480×480 正方形，翻转不改变缓冲尺寸；换向后必须整屏重绘（见 main.cpp）。 */
-    Set_Madctl(flipped ? 0xF0 : 0x30);
+void DisplayPort::Set_Rotation(int rot) {
+    /* 实测表，不能按位推。朝上原来用 0xB0，真机是镜像（文字、界面、滑动方向全反）；
+       0xF0 = 0xB0 再置 bit6，与 0xB0 正好差 180°，按其余三档拟合出的映射，朝上应为 0xF0。
+       屏是 480×480 正方形，换向不改变缓冲尺寸；换向后必须整屏重绘（见 main.cpp）。 */
+    static const uint8_t kMadctl[4] = {0x30, 0x90, 0xF0, 0x50};
+    /* 触摸按"镜像 X → 镜像 Y → 交换 XY"的顺序换算（与 esp_lcd_touch 驱动一致）：
+       朝下是出厂配置；朝上是两个镜像都取反；两个 90° 方向按"哪条板边朝下"推出来，
+       真机实测朝右那档写反过一次（表现为触摸整体差 180°，下拉变成从下往上滑）。 */
+    static const struct {
+        bool mirror_x;
+        bool mirror_y;
+        bool swap_xy;
+    } kTouch[4] = {
+        {false, true,  true},  /* 插口朝下 */
+        {false, false, false}, /* 插口朝右 */
+        {true,  false, true},  /* 插口朝上 */
+        {true,  true,  false}, /* 插口朝左 */
+    };
 
-    /* 触摸初始配置是 swap_xy=1 / mirror_x=0 / mirror_y=1；
-       180° 就是把两个镜像都取反，CST9217 无硬件翻转，走驱动的软件换算 */
+    if (rot < 0 || rot > 3) {
+        return;
+    }
+    Set_Madctl(kMadctl[rot]);
+
+    /* CST9217 没有硬件翻转/交换，运行时改标志位后由驱动的软件换算生效 */
     if (ret_touch) {
-        esp_lcd_touch_set_mirror_x(ret_touch, flipped);
-        esp_lcd_touch_set_mirror_y(ret_touch, !flipped);
+        esp_lcd_touch_set_mirror_x(ret_touch, kTouch[rot].mirror_x);
+        esp_lcd_touch_set_mirror_y(ret_touch, kTouch[rot].mirror_y);
+        esp_lcd_touch_set_swap_xy(ret_touch, kTouch[rot].swap_xy);
     }
 }

@@ -29,6 +29,13 @@
 
 #define PET_UI_LABEL_MAX 40
 
+/* 面板数：0 宠物与会话、1 桥接机资源、2 服务状态 */
+#define PET_UI_PANEL_COUNT 3
+
+/* 服务格子：3×3 九宫格，最多 9 个 */
+#define PET_UI_SVC_MAX 9
+#define PET_UI_SVC_TAG_MAX 3 /* 2 个 ASCII 字符 + 结束符 */
+
 typedef enum {
     PET_ACTION_IDLE = 0,
     PET_ACTION_RUNNING,
@@ -39,14 +46,46 @@ typedef enum {
 typedef struct {
     char label[PET_UI_LABEL_MAX];
     uint16_t counts[4]; /* error, running, waiting, done */
-    uint8_t services_up;
-    uint8_t services_total;
-    bool services_ok;
     bool connected;
     pet_action_t action;
     int64_t epoch;  /* 主机给的 Unix 秒，0 表示没给 */
     int32_t tz_min; /* 相对 UTC 的分钟偏移，用于把 epoch 换算成本地时间 */
 } pet_status_t;
+
+/* 面板 1：桥接机资源快照。百分比 0..100 */
+typedef struct {
+    uint8_t cpu_pct;
+    uint8_t cores;
+    uint8_t mem_pct;
+    uint32_t mem_used_mb;
+    uint32_t mem_total_mb;
+    bool gpu_ok;
+    uint8_t gpu_pct;
+    uint32_t vram_used_mb;
+    uint32_t vram_total_mb;
+    int16_t gpu_temp_c;
+    uint16_t gpu_power_w;
+} pet_sys_t;
+
+typedef enum {
+    PET_SVC_DOWN = 0,
+    PET_SVC_UP,
+    PET_SVC_DISABLED,
+} pet_svc_state_t;
+
+typedef struct {
+    char tag[PET_UI_SVC_TAG_MAX]; /* 服务 key 的前 2 个字符，大写 ASCII */
+    uint8_t state;                /* pet_svc_state_t */
+    uint16_t latency_ms;
+} pet_svc_item_t;
+
+/* 面板 2：被监控服务。items 里前 count 条有效 */
+typedef struct {
+    uint8_t up;
+    uint8_t total;
+    uint8_t count;
+    pet_svc_item_t items[PET_UI_SVC_MAX];
+} pet_svc_t;
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,17 +126,28 @@ void pet_ui_set_current_pet(const char *pet);
 /* 菜单磁贴动作 */
 enum {
     PET_UI_ACT_SETTINGS = 0,
-    PET_UI_ACT_FEED,
     PET_UI_ACT_BRIGHT,
     PET_UI_ACT_SCREEN_OFF,
     PET_UI_ACT_SYNC,
     PET_UI_ACT_SKIN_NEXT,
     PET_UI_ACT_WAKE,
     PET_UI_ACT_ROTATE,
+    PET_UI_ACT_PANEL_NEXT,
 };
 
 /* 磁贴点击回调（LVGL 任务上下文），act 取上面 PET_UI_ACT_* */
 void pet_ui_set_menu_cb(void (*cb)(int act));
+
+/* 面板切换：idx 越界自动回绕到 [0, PET_UI_PANEL_COUNT) */
+void pet_ui_set_panel(int idx);
+int pet_ui_panel(void);
+
+/* 面板变化回调（LVGL 任务上下文），设备据此向主机上报当前面板 */
+void pet_ui_set_panel_cb(void (*cb)(int idx));
+
+/* 面板 1/2 数据；传 NULL 表示暂无数据或已过期，界面显示占位 */
+void pet_ui_set_sys(const pet_sys_t *sys);
+void pet_ui_set_svc(const pet_svc_t *svc);
 
 /* 自动旋转开关的磁贴配色（面板首次下拉前调用只记状态，不会崩） */
 void pet_ui_set_rotate_state(bool on);

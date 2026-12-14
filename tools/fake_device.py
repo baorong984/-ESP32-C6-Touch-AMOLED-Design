@@ -29,8 +29,9 @@ LABEL_MAX = 39  # PET_UI_LABEL_MAX - 1
 LINE_MAX = 4096  # 与固件 PET_LINE_MAX 一致
 CHUNK_TIMEOUT_S = 2.0
 
-FIXED_TEXTS = ["异常", "进行中", "待操作", "已结束", "服务", "未连接"]
+FIXED_TEXTS = ["异常", "进行中", "待操作", "已结束", "未连接"]
 ACTIONS = ("idle", "running", "waiting", "failed")
+SVC_MAX = 9  # 设备 3×3 九宫格
 
 
 def crc32(data):
@@ -93,6 +94,9 @@ class FakeDevice:
 
         self.last_label = ""
         self.last_state = None
+        self.last_sys = None
+        self.last_svc = None
+        self.panel = 0
         self.events = []
         self.out = bytearray()
         self.clock = 0.0
@@ -102,6 +106,8 @@ class FakeDevice:
     def boot(self):
         self._send_ready()
         self._scan_glyphs()
+        # 固件在 pet_link_init 之后上报开机面板，主机据此决定推哪一组数据
+        self._emit({"v": PROTO, "type": "panel", "idx": self.panel})
         return self._drain()
 
     def feed(self, data):
@@ -199,9 +205,11 @@ class FakeDevice:
 
         kind = root.get("type")
         handler = {
-            "hello": lambda r: self._send_ready(),
+            "hello": self._handle_hello,
             "ping": lambda r: self._emit({"v": PROTO, "type": "pong"}),
             "state": self._handle_state,
+            "sys": self._handle_sys,
+            "svc": self._handle_svc,
             "atlas.begin": self._handle_atlas_begin,
             "atlas.chunk": self._handle_atlas_chunk,
             "atlas.commit": self._handle_atlas_commit,
@@ -211,6 +219,54 @@ class FakeDevice:
         }.get(kind)
         if handler:
             handler(root)
+
+    # ---------- sys / svc ----------
+
+    def _handle_hello(self, _root):
+        self._send_ready()
+        # 主机侧重连时靠 hello 应答带回当前面板
+        self._emit({"v": PROTO, "type": "panel", "idx": self.panel})
+
+    @staticmethod
+    def _pct(obj, key):
+        v = _u16(obj, key)
+        return 100 if v > 100 else v
+
+    def _handle_sys(self, root):
+        cpu = root.get("cpu")
+        cpu = cpu if isinstance(cpu, dict) else {}
+        mem = root.get("mem")
+        mem = mem if isinstance(mem, dict) else {}
+        gpu = root.get("gpu")
+        gpu = gpu if isinstance(gpu, dict) else {}
+
+        self.last_sys = {
+            "cpu_pct": self._pct(cpu, "pct"), "cores": _u16(cpu, "cores"),
+            "mem_pct": self._pct(mem, "pct"),
+            "mem_used_mb": _u32(mem, "used_mb"), "mem_total_mb": _u32(mem, "total_mb"),
+            "gpu_ok": gpu.get("ok") is True,
+            "gpu_pct": self._pct(gpu, "pct"),
+            "vram_used_mb": _u32(gpu, "vram_used_mb"),
+            "vram_total_mb": _u32(gpu, "vram_total_mb"),
+            "temp": _i32(gpu, "temp"), "power": _u16(gpu, "power"),
+        }
+
+    def _handle_svc(self, root):
+        items = root.get("items")
+        items = items if isinstance(items, list) else []
+        parsed = []
+        for it in items[:SVC_MAX]:
+            if not isinstance(it, dict):
+                continue
+            tag = it.get("tag")
+            tag = tag if isinstance(tag, str) else ""
+            parsed.append({
+                "tag": tag[:2],  # 设备只留前 2 个字符
+                "state": _u16(it, "state"),
+                "ms": _u16(it, "ms"),
+            })
+        self.last_svc = {"up": _u16(root, "up"), "total": _u16(root, "total"),
+                         "items": parsed}
 
     # ---------- state ----------
 
@@ -224,19 +280,14 @@ class FakeDevice:
         c = [_u16(counts, "error"), _u16(counts, "running"),
              _u16(counts, "waiting"), _u16(counts, "done")]
 
-        services = root.get("services")
-        services = services if isinstance(services, dict) else {}
-
         action = root.get("action")
         if not (isinstance(action, str) and action in ACTIONS):
             action = ("failed" if c[0] > 0 else "running" if c[1] > 0 else
                       "waiting" if c[2] > 0 else "idle")
 
+        # state.services 已废弃：设备不再解析，主机仍可发送
         self.last_state = {
             "label": label, "counts": c, "action": action,
-            "services": {"up": _u16(services, "up"),
-                         "total": _u16(services, "total"),
-                         "ok": services.get("ok") is True},
             "epoch": _u32(root, "epoch"), "tz": _i32(root, "tz"),
         }
 

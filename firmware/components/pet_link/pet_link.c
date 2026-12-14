@@ -28,6 +28,9 @@ static const char *TAG = "pet_link";
 #define CP_SCAN_MAX 96
 #define REQ_MAX PET_FONT_GLYPH_MAX
 
+/* 面板数据还没到过时的时间戳：远早于开机，任何陈旧阈值都判为过期 */
+#define NEVER_US (-(int64_t)1000 * 1000 * 1000)
+
 typedef enum {
     CHUNK_NONE = 0,
     CHUNK_ATLAS,
@@ -35,14 +38,19 @@ typedef enum {
 } chunk_target_t;
 
 static pet_link_state_cb_t s_on_state;
+static pet_link_sys_cb_t s_on_sys;
+static pet_link_svc_cb_t s_on_svc;
 static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
+static int64_t s_last_sys_us = NEVER_US;
+static int64_t s_last_svc_us = NEVER_US;
 static uint32_t s_state_seq;
 static uint32_t s_atlas_seq;
 static uint32_t s_glyph_seq;
 static size_t s_glyph_bytes;
 static char s_last_label[PET_UI_LABEL_MAX];
 static bool s_glyph_saturated;
+static int s_panel_idx;
 
 static char s_line[PET_LINE_MAX];
 static size_t s_line_len;
@@ -173,6 +181,26 @@ bool pet_link_send_skin_select(const char *pet)
              "{\"v\":%d,\"type\":\"skin.select\",\"pet\":\"%s\"}",
              PET_PROTO_VERSION, pet);
     return pet_link_send(buf);
+}
+
+bool pet_link_send_panel(int idx)
+{
+    char buf[64];
+
+    s_panel_idx = idx;
+    snprintf(buf, sizeof(buf), "{\"v\":%d,\"type\":\"panel\",\"idx\":%d}",
+             PET_PROTO_VERSION, idx);
+    return pet_link_send(buf);
+}
+
+/* 主机侧重连时靠 hello 应答把当前面板带回去，否则它不知道该推哪一组数据 */
+static void send_panel(void)
+{
+    char buf[64];
+
+    snprintf(buf, sizeof(buf), "{\"v\":%d,\"type\":\"panel\",\"idx\":%d}",
+             PET_PROTO_VERSION, s_panel_idx);
+    pet_link_send(buf);
 }
 
 static void send_err(const char *reason)
@@ -327,13 +355,6 @@ static void handle_state(const cJSON *root)
         st.counts[3] = json_u16(counts, "done");
     }
 
-    const cJSON *services = cJSON_GetObjectItemCaseSensitive(root, "services");
-    if (cJSON_IsObject(services)) {
-        st.services_up = (uint8_t)json_u16(services, "up");
-        st.services_total = (uint8_t)json_u16(services, "total");
-        st.services_ok = json_is_true(services, "ok");
-    }
-
     st.epoch = (int64_t)json_u32(root, "epoch");
     st.tz_min = json_i32(root, "tz");
 
@@ -364,6 +385,77 @@ static void handle_state(const cJSON *root)
         s_on_state(&st);
     }
     request_missing_glyphs(st.label);
+}
+
+static uint8_t json_pct(const cJSON *obj, const char *key)
+{
+    uint16_t v = json_u16(obj, key);
+    return v > 100 ? 100 : (uint8_t)v;
+}
+
+static void handle_sys(const cJSON *root)
+{
+    pet_sys_t sys = {0};
+    const cJSON *cpu = cJSON_GetObjectItemCaseSensitive(root, "cpu");
+    const cJSON *mem = cJSON_GetObjectItemCaseSensitive(root, "mem");
+    const cJSON *gpu = cJSON_GetObjectItemCaseSensitive(root, "gpu");
+
+    if (cJSON_IsObject(cpu)) {
+        sys.cpu_pct = json_pct(cpu, "pct");
+        sys.cores = (uint8_t)json_u16(cpu, "cores");
+    }
+    if (cJSON_IsObject(mem)) {
+        sys.mem_pct = json_pct(mem, "pct");
+        sys.mem_used_mb = json_u32(mem, "used_mb");
+        sys.mem_total_mb = json_u32(mem, "total_mb");
+    }
+    if (cJSON_IsObject(gpu)) {
+        sys.gpu_ok = json_is_true(gpu, "ok");
+        sys.gpu_pct = json_pct(gpu, "pct");
+        sys.vram_used_mb = json_u32(gpu, "vram_used_mb");
+        sys.vram_total_mb = json_u32(gpu, "vram_total_mb");
+        sys.gpu_temp_c = (int16_t)json_i32(gpu, "temp");
+        sys.gpu_power_w = json_u16(gpu, "power");
+    }
+
+    s_last_sys_us = esp_timer_get_time();
+    if (s_on_sys) {
+        s_on_sys(&sys);
+    }
+}
+
+static void handle_svc(const cJSON *root)
+{
+    pet_svc_t svc = {0};
+    const cJSON *items = cJSON_GetObjectItemCaseSensitive(root, "items");
+
+    svc.up = (uint8_t)json_u16(root, "up");
+    svc.total = (uint8_t)json_u16(root, "total");
+
+    if (cJSON_IsArray(items)) {
+        const cJSON *item;
+        cJSON_ArrayForEach(item, items) {
+            pet_svc_item_t *out;
+            const cJSON *tag;
+
+            if (svc.count >= PET_UI_SVC_MAX) {
+                break;
+            }
+            out = &svc.items[svc.count++];
+            tag = cJSON_GetObjectItemCaseSensitive(item, "tag");
+            if (cJSON_IsString(tag) && tag->valuestring) {
+                /* copy_str 按 char[3] 截断，设备侧同样只留 2 个字符 */
+                copy_str(out->tag, sizeof(out->tag), tag->valuestring);
+            }
+            out->state = (uint8_t)json_u16(item, "state");
+            out->latency_ms = json_u16(item, "ms");
+        }
+    }
+
+    s_last_svc_us = esp_timer_get_time();
+    if (s_on_svc) {
+        s_on_svc(&svc);
+    }
 }
 
 static void handle_atlas_begin(const cJSON *root)
@@ -588,6 +680,10 @@ static void handle_line(void)
 
     if (type_str && strcmp(type_str, "state") == 0) {
         handle_state(root);
+    } else if (type_str && strcmp(type_str, "sys") == 0) {
+        handle_sys(root);
+    } else if (type_str && strcmp(type_str, "svc") == 0) {
+        handle_svc(root);
     } else if (type_str && strcmp(type_str, "atlas.begin") == 0) {
         handle_atlas_begin(root);
     } else if (type_str && strcmp(type_str, "atlas.chunk") == 0) {
@@ -604,6 +700,7 @@ static void handle_line(void)
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
         send_ready();
+        send_panel();
     } else {
         ESP_LOGI(TAG, "ignored message type '%s'", type_str ? type_str : "?");
     }
@@ -669,6 +766,16 @@ void pet_link_init(pet_link_state_cb_t on_state)
     request_missing_glyphs(NULL);
 }
 
+void pet_link_set_sys_cb(pet_link_sys_cb_t cb)
+{
+    s_on_sys = cb;
+}
+
+void pet_link_set_svc_cb(pet_link_svc_cb_t cb)
+{
+    s_on_svc = cb;
+}
+
 void pet_link_poll(uint32_t timeout_ms)
 {
     int n;
@@ -697,6 +804,16 @@ pet_action_t pet_link_action(void)
 int64_t pet_link_ms_since_state(void)
 {
     return (esp_timer_get_time() - s_last_state_us) / 1000;
+}
+
+int64_t pet_link_ms_since_sys(void)
+{
+    return (esp_timer_get_time() - s_last_sys_us) / 1000;
+}
+
+int64_t pet_link_ms_since_svc(void)
+{
+    return (esp_timer_get_time() - s_last_svc_us) / 1000;
 }
 
 uint32_t pet_link_state_seq(void)

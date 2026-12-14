@@ -330,6 +330,20 @@ STATES = [
      "services": {"up": 3, "total": 3, "ok": True}, "epoch": 1700000009, "tz": 480},
 ]
 
+SYS = {"v": PROTO, "type": "sys",
+       "cpu": {"pct": 37, "cores": 16},
+       "mem": {"pct": 62, "used_mb": 12288, "total_mb": 16384},
+       "gpu": {"ok": True, "pct": 81, "vram_used_mb": 6144,
+               "vram_total_mb": 8192, "temp": 72, "power": 215}}
+
+SVC = {"v": PROTO, "type": "svc", "up": 2, "total": 3,
+       "items": [{"tag": "AP", "state": 1, "ms": 42},
+                 {"tag": "DB", "state": 0, "ms": 0},
+                 {"tag": "WB", "state": 2, "ms": 0}]}
+
+SYS_INTERVAL = 3.0
+SVC_INTERVAL = 10.0
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -385,6 +399,9 @@ def main():
 
     index = 0
     last = 0.0
+    last_sys = 0.0
+    last_svc = 0.0
+    panel = 0
     sent = 0
     while True:
         msg = link.poll()
@@ -400,11 +417,22 @@ def main():
                 # 设备按"同步"磁贴：立刻推一帧当前状态，不等 3 秒周期
                 link.send_json(STATES[index % len(STATES)])
                 print("收到 hello，立即回送状态帧")
+            elif kind == "panel":
+                panel = int(msg.get("idx", 0) or 0)
+                print("设备切到面板 %d" % panel)
+                # 切面板后立即补一帧，不让设备空着等下一个周期
+                if panel == 1:
+                    link.send_json(SYS)
+                    last_sys = time.time()
+                elif panel == 2:
+                    link.send_json(SVC)
+                    last_svc = time.time()
             elif kind == "log":
                 print("  [设备日志]", msg.get("msg"))
 
-        if time.time() - last >= args.interval:
-            last = time.time()
+        now = time.time()
+        if now - last >= args.interval:
+            last = now
             state = STATES[index % len(STATES)]
             link.send_json(state)
             print("发送状态:", state["action"], state["label"])
@@ -413,6 +441,14 @@ def main():
             if args.rounds and sent >= args.rounds:
                 time.sleep(1.0)
                 break
+
+        # 只推当前面板需要的数据；state 始终推，它是设备断连判定的唯一依据
+        if panel == 1 and now - last_sys >= SYS_INTERVAL:
+            last_sys = now
+            link.send_json(SYS)
+        elif panel == 2 and now - last_svc >= SVC_INTERVAL:
+            last_svc = now
+            link.send_json(SVC)
 
 
 if __name__ == "__main__":

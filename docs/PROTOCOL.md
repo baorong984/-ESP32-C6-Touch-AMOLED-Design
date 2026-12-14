@@ -33,13 +33,76 @@
 | `action` | string | 否 | `idle` / `running` / `waiting` / `failed`。缺省时设备按 `counts` 自行推导 |
 | `label` | string | 否 | 短标签，最长 24 个字符，超长截断 |
 | `counts` | object | 是 | `error` / `running` / `waiting` / `done` 四个非负整数 |
-| `services` | object | 是 | `up`、`total` 非负整数；`ok` 布尔 |
+| `services` | object | 否 | **已废弃**，设备不再解析也不显示。主机可继续发送以兼容旧固件 |
 | `epoch` | int | 否 | Unix 秒（UTC）。设备以它为基准用本地定时器推算顶栏时间；缺省或 0 时隐藏时间 |
 | `tz` | int | 否 | 相对 UTC 的分钟偏移（东八区为 480）。缺省按 0 处理，即显示 UTC |
 
 **动作推导规则**（`action` 缺省时）：`error>0`→`failed`；否则 `running>0`→`running`；否则 `waiting>0`→`waiting`；否则 `idle`。与主机 `pet-renderer.js` 的映射一致。
 
-### 2.3 atlas.begin（图集开始）
+### 2.3 sys（桥接机资源，面板 1）
+
+```json
+{"v":1,"type":"sys","cpu":{"pct":37,"cores":16},
+ "mem":{"pct":62,"used_mb":12288,"total_mb":16384},
+ "gpu":{"ok":true,"pct":81,"vram_used_mb":6144,"vram_total_mb":8192,"temp":72,"power":215}}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `cpu.pct` | int | CPU 占用 0..100，超出按 100 截断 |
+| `cpu.cores` | int | 逻辑核心数 |
+| `mem.pct` | int | 内存占用 0..100 |
+| `mem.used_mb` / `total_mb` | int | 已用 / 总量，单位 MB（**不要传字节**，单行 JSON 走 `uint32` 解析会溢出） |
+| `gpu.ok` | bool | `false` 时设备把 GPU 卡片显示为 `N/A`，其余 GPU 字段忽略 |
+| `gpu.pct` | int | GPU 占用 0..100 |
+| `gpu.vram_used_mb` / `vram_total_mb` | int | 显存已用 / 总量，单位 MB |
+| `gpu.temp` | int | 温度，摄氏度 |
+| `gpu.power` | int | 功耗，瓦 |
+
+主机建议 3s 一帧（与采样节拍一致）。设备超过 15s 未收到 `sys` 时把三张卡片回落到占位 `N/A`，
+**不触发** §6 的断连降亮与熄屏——那两条规则只认 `state`。
+
+### 2.4 svc（被监控服务，面板 2）
+
+```json
+{"v":1,"type":"svc","up":2,"total":3,
+ "items":[{"tag":"AP","state":1,"ms":42},
+          {"tag":"DB","state":0,"ms":0},
+          {"tag":"WB","state":2,"ms":0}]}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `up` / `total` | int | 汇总：在线数 / 总数，显示在面板顶部 |
+| `items[].tag` | string | 服务标识，取服务 key 的**前 2 个字符大写 ASCII**。设备只保留前 2 个字符 |
+| `items[].state` | int | `0` = down（红），`1` = up（绿），`2` = disabled（灰） |
+| `items[].ms` | int | 延迟毫秒数；`state` 不为 1 时设备不显示该值 |
+
+设备按 3×3 九宫格显示，**最多 9 条**；超出部分由主机先按"异常优先、再按原序"截断，
+`up`/`total` 仍报真实总数。面板 2 全 ASCII，不占用设备的中文字形缓存。
+
+主机建议 10s 一帧（与探活节拍一致）。设备超过 30s 未收到 `svc` 时清空九宫格。
+
+### 2.5 面板按需推送
+
+设备切换面板时上报：
+
+```json
+{"v":1,"type":"panel","idx":1}
+```
+
+`idx`：`0` = 宠物与会话，`1` = 桥接机资源，`2` = 服务状态。主机收到后**立即补推一帧**该面板
+需要的数据，并只维持该面板的周期推送：
+
+| 面板 | 主机推送 |
+|---|---|
+| 0 | 只 `state` |
+| 1 | `state` + `sys` |
+| 2 | `state` + `svc` |
+
+`state` 始终推送——它是 §6 断连判定的唯一依据。
+
+### 2.6 atlas.begin（图集开始）
 
 ```json
 {"v":1,"type":"atlas.begin","pet":"bamboo","w":192,"h":208,"frames":57,
@@ -59,7 +122,7 @@
 
 设备校验通过后擦除图集分区并回复 `ack`；否则回复 `err` 且**保持旧图集不变**。
 
-### 2.4 atlas.chunk（数据块）
+### 2.7 atlas.chunk（数据块）
 
 ```json
 {"v":1,"type":"atlas.chunk","seq":0,"offset":0,"len":4096,"crc":1234567890}
@@ -72,7 +135,7 @@
 - 一致 → 写入 Flash 并回复 `ack`；不一致 → 丢弃该块并回复 `nack`，主机**只重发该块**。
 - 设备在二进制模式下严格消费 `len` 字节再期待 `\n`，以此保持同步。
 
-### 2.5 atlas.commit（图集提交）
+### 2.8 atlas.commit（图集提交）
 
 ```json
 {"v":1,"type":"atlas.commit","crc":3405691582}
@@ -80,13 +143,13 @@
 
 设备回读整只图集校验 CRC，通过后写入清单并回复 `ready`；失败回复 `err` 并保留旧图集。
 
-### 2.6 ping
+### 2.9 ping
 
 ```json
 {"v":1,"type":"ping"}
 ```
 
-### 2.7 glyph.begin / glyph.chunk / glyph.commit（字形下发）
+### 2.10 glyph.begin / glyph.chunk / glyph.commit（字形下发）
 
 设备不内置中文字库。ASCII 与数字由设备内置的思源黑体子集（`noto_24`）渲染，中文字形由主机按需下发，
 存放在设备 RAM 缓存中（最多 32 个字形，每个位图最大 24×32 A8 = 768 B）。
@@ -124,6 +187,7 @@
 | `ready` | `{"v":1,"type":"ready","fw":"0.1.0","proto":1,"pet":"bamboo","atlas_crc":3405691582,"font":{"size":24,"line_height":30,"base_line":7,"glyph_h_max":32}}` | 开机、握手或图集/字形提交成功后发送。主机据 `pet`/`atlas_crc` 判断是否需要重新下发图集；无图集时 `pet` 为空串、`atlas_crc` 为 0。`font` 是设备字体度量，主机渲染字形时要用；`glyph_h_max` 是字形画布高度上限 |
 | `glyph.req` | `{"v":1,"type":"glyph.req","chars":[36827,34892,20013]}` | 设备发现缺字时，请求**固定文案 + 当前标签用到的全部中文字形**（不只缺的），因为 `glyph.begin` 会清空缓存；主机应整批下发 |
 | `skin.select` | `{"v":1,"type":"skin.select","pet":"bamboo"}` | 设备请求主机推送指定皮肤图集：顶栏下拉菜单 → 设置 → 点选皮肤，或"换肤"磁贴轮换到下一个皮肤时发送；未连接主机时设备只提示"未连接"、不发这条消息。主机应从皮肤目录取同名图集，按 `atlas.begin` / `atlas.chunk` / `atlas.commit` 整只下发；设备收到新图集后更新当前皮肤并结束"同步中"状态 |
+| `panel` | `{"v":1,"type":"panel","idx":1}` | 设备上报当前面板（开机发一次 `idx:0`，之后每次切换都发，**应答 `hello` 时也会重发**）。主机据此开关 `sys` / `svc` 推送，见 §2.5 |
 | `ack` | `{"v":1,"type":"ack","seq":0}` | 块校验通过 |
 | `nack` | `{"v":1,"type":"nack","seq":0,"reason":"crc","expected":1234567890,"got":987654321}` | 块失败，`reason` 取 `crc` / `flash` / `timeout` |
 | `err` | `{"v":1,"type":"err","reason":"badjson"}` | 协议错误，`reason` 取值见下 |

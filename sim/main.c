@@ -53,6 +53,18 @@ static void render(int ticks)
     }
 }
 
+/* LVGL 静态池余量：面板常驻最容易把它吃光，绘制任务分配失败会直接段错误 */
+static void report_mem(const char *stage)
+{
+    lv_mem_monitor_t mon;
+
+    lv_mem_monitor(&mon);
+    printf("  [mem] %-22s used %5u / %5u B  free %5u B  frag %u%%\n", stage,
+           (unsigned)(mon.total_size - mon.free_size), (unsigned)mon.total_size,
+           (unsigned)mon.free_size, (unsigned)mon.frag_pct);
+    fflush(stdout);
+}
+
 static void dump(const char *name)
 {
     uint8_t *rgb = malloc((size_t)SCREEN_W * SCREEN_H * 3);
@@ -292,6 +304,24 @@ static int pet_pixels(void)
     return n;
 }
 
+/* 面板 0 的桌宠底板色像素数：切到其他面板后底板不该再出现 */
+static int stage_pixels(void)
+{
+    int n = 0;
+
+    for (int y = PET_UI_PET_Y; y < PET_UI_PET_Y + PET_UI_PET_H; y++) {
+        for (int x = PET_UI_PET_X; x < PET_UI_PET_X + PET_UI_PET_W; x++) {
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            uint16_t v = (uint16_t)((framebuffer[i] << 8) | framebuffer[i + 1]);
+
+            if (v == 0x1082) { /* 底板 #101010 的 RGB565 */
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
 static lv_indev_t *g_indev;
 static lv_point_t g_tap;
 static bool g_tap_down;
@@ -341,9 +371,6 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
     st->counts[1] = 999;
     st->counts[2] = 0;
     st->counts[3] = 42;
-    st->services_up = 0;
-    st->services_total = 0;
-    st->services_ok = false;
     pet_ui_set_status(st);
     pet_ui_show_frame(frame);
     pet_ui_set_battery(100, true);
@@ -363,11 +390,9 @@ static void boundary_checks(pet_status_t *st, const uint8_t *frame)
 
     st->counts[0] = 65535;
     st->counts[1] = 65535;
-    st->services_up = 255;
-    st->services_total = 255;
     pet_ui_set_status(st);
     render(RENDER_TICKS);
-    expect(stray_pixels() == 0, "5 位计数 + 服务 255/255：没有换行或溢出");
+    expect(stray_pixels() == 0, "5 位计数：没有换行或溢出");
 
     snprintf(st->label, sizeof(st->label), "%s", kLongCjk);
     pet_ui_set_status(st);
@@ -522,6 +547,84 @@ static void guard_checks(void)
     expect(pet_guard_on_seconds() > 0, "亮屏时长在累计");
 }
 
+static int g_panel_cb_count;
+static int g_panel_cb_last = -1;
+
+static void on_panel_changed(int idx)
+{
+    g_panel_cb_count++;
+    g_panel_cb_last = idx;
+}
+
+/* 三个监控面板：切换、占位、过期、回绕 */
+static void panel_checks(void)
+{
+    pet_sys_t sys = {0};
+    pet_svc_t svc = {0};
+
+    printf("scenario: monitor panels\n");
+
+    expect(pet_ui_panel() == 0, "开机在面板 0");
+    expect(g_panel_cb_count == 0, "初始面板不触发回调");
+
+    sys.cpu_pct = 37;
+    sys.cores = 16;
+    sys.mem_pct = 62;
+    sys.mem_used_mb = 12288;
+    sys.mem_total_mb = 16384;
+    sys.gpu_ok = true;
+    sys.gpu_pct = 81;
+    sys.vram_used_mb = 6144;
+    sys.vram_total_mb = 8192;
+    sys.gpu_temp_c = 72;
+    sys.gpu_power_w = 215;
+
+    pet_ui_set_panel(1);
+    expect(pet_ui_panel() == 1, "切到面板 1");
+    expect(g_panel_cb_count == 1 && g_panel_cb_last == 1, "面板回调上报 1");
+    pet_ui_set_sys(&sys);
+    render(RENDER_TICKS);
+    expect(region_pixels(8, 56, 464, 128) > 0, "面板 1：CPU 卡片有内容");
+    expect(stage_pixels() == 0, "面板 1：桌宠底板不再绘制");
+    dump("07-panel-sys");
+
+    sys.gpu_ok = false;
+    pet_ui_set_sys(&sys);
+    render(RENDER_TICKS);
+    dump("08-panel-sys-nogpu");
+
+    svc.up = 2;
+    svc.total = 3;
+    svc.count = 3;
+    snprintf(svc.items[0].tag, sizeof(svc.items[0].tag), "AP");
+    svc.items[0].state = PET_SVC_UP;
+    svc.items[0].latency_ms = 42;
+    snprintf(svc.items[1].tag, sizeof(svc.items[1].tag), "DB");
+    svc.items[1].state = PET_SVC_DOWN;
+    svc.items[2].state = PET_SVC_DISABLED;
+    snprintf(svc.items[2].tag, sizeof(svc.items[2].tag), "WB");
+
+    pet_ui_set_panel(2);
+    expect(pet_ui_panel() == 2, "切到面板 2");
+    pet_ui_set_svc(&svc);
+    render(RENDER_TICKS);
+    expect(region_pixels(10, 100, 146, 116) > 0, "面板 2：第一格有内容");
+    expect(region_pixels(324, 354, 146, 116) == 0, "面板 2：未用格子不显示");
+    dump("09-panel-svc");
+
+    pet_ui_set_svc(NULL);
+    pet_ui_set_sys(NULL);
+    render(RENDER_TICKS);
+    expect(region_pixels(10, 100, 146, 116) == 0, "面板 2：过期后格子清空");
+
+    pet_ui_set_panel(3);
+    expect(pet_ui_panel() == 0, "越界回绕到面板 0");
+    pet_ui_set_panel(-1);
+    expect(pet_ui_panel() == 2, "负数回绕到面板 2");
+    pet_ui_set_panel(0);
+    render(RENDER_TICKS);
+}
+
 int main(void)
 {
     static uint8_t pet_frame[PET_UI_FRAME_W * PET_UI_FRAME_H * 2];
@@ -543,6 +646,8 @@ int main(void)
 
     pet_ui_init();
     pet_ui_set_click_cb(on_pet_click);
+    pet_ui_set_panel_cb(on_panel_changed);
+    report_mem("after pet_ui_init");
 
     pet_font_init();
     base_line = (int)pet_font_get()->base_line;
@@ -563,9 +668,6 @@ int main(void)
     st.counts[1] = 2;
     st.counts[2] = 1;
     st.counts[3] = 5;
-    st.services_up = 3;
-    st.services_total = 3;
-    st.services_ok = true;
     st.connected = true;
 
     printf("scenario: running\n");
@@ -584,9 +686,6 @@ int main(void)
     st.counts[1] = 0;
     st.counts[2] = 0;
     st.counts[3] = 7;
-    st.services_up = 2;
-    st.services_total = 3;
-    st.services_ok = false;
     fill_pet_frame(pet_frame, 0xE548);
     pet_ui_set_status(&st);
     pet_ui_show_frame(pet_frame);
@@ -600,9 +699,6 @@ int main(void)
     st.counts[1] = 0;
     st.counts[2] = 3;
     st.counts[3] = 5;
-    st.services_up = 3;
-    st.services_total = 3;
-    st.services_ok = true;
     fill_pet_frame(pet_frame, 0xF5A5);
     pet_ui_set_status(&st);
     pet_ui_show_frame(pet_frame);
@@ -648,7 +744,9 @@ int main(void)
     boundary_checks(&st, pet_frame);
     touch_checks();
     guard_checks();
+    panel_checks();
 
+    report_mem("end of run");
     printf("failed checks: %d\n", g_fail);
     return g_fail ? 1 : 0;
 }

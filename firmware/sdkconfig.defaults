@@ -17,10 +17,17 @@ CONFIG_LV_COLOR_FORMAT_RGB565_SWAPPED=y
 # SRAM 预算：静态数据已占 447KB/452KB，运行时堆只剩 5KB，而 LVGL 任务栈、绘制缓冲、
 # USB 驱动缓冲合计约需 100KB。LVGL 的 FAST_MEM 放进 IRAM 会占掉 117KB SRAM，
 # 关掉后 LVGL 代码改从 Flash 执行（单核 C6 写 Flash 期间关中断，不会并发取指）。
-CONFIG_LV_MEM_SIZE=32768
+# 池子 2026-12-14 由 32768 提到 65536：三个监控面板常驻要约 36KB，
+# 32KB 下只剩 0~3KB，桌宠图像缩放变换申请临时缓冲失败会段错误。
+CONFIG_LV_MEM_SIZE=65536
 # CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM is not set
 CONFIG_LV_FONT_MONTSERRAT_12=y
 CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# 试面板方向寄存器时出现过一次 panic，RISC-V 下默认只有寄存器转储；
+# 打开帧指针后能打出完整回溯，定位崩溃点（稳定后可以关掉省几字节）。
+CONFIG_ESP_SYSTEM_USE_FRAME_POINTER=y
+# 同上：默认关闭运行时回溯，panic 只剩寄存器转储；打开后能直接看到崩溃调用栈。
+# CONFIG_ESP_SYSTEM_NO_BACKTRACE is not set

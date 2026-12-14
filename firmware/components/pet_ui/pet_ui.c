@@ -12,7 +12,7 @@
 #define GRID_TITLE_BASELINE (PET_UI_GRID_Y + 39)
 #define GRID_VALUE_BASELINE (PET_UI_GRID_Y + 80)
 
-/* 顶栏：状态点 + 标签 …… 时间 + 服务计数 + 健康点 + 电池 */
+/* 顶栏：状态点 + 标签 …… 时间 + 面板指示点 + 电池 */
 #define STATE_DOT_X 20
 #define STATE_DOT_Y 20
 #define STATE_DOT_SIZE 8
@@ -20,9 +20,43 @@
 #define BAR_LABEL_W 168
 #define TIME_LABEL_X 206
 #define TIME_LABEL_W 74
-#define SVC_LABEL_X 284
-#define SVC_LABEL_W 96
-#define SVC_DOT_X 386
+
+/* 面板指示点：当前面板高亮，其余灰 */
+#define PANEL_DOT_X0 320
+#define PANEL_DOT_STEP 18
+#define PANEL_DOT_SIZE 8
+
+/* 面板 1（桥接机资源）：三张横条卡片 */
+#define SYS_CARD_X 8
+#define SYS_CARD_W (PET_UI_SCREEN_W - 16)
+#define SYS_CARD_H 128
+#define SYS_CARD_GAP 12
+#define SYS_CARD_Y0 56
+#define SYS_TITLE_X 16
+#define SYS_TITLE_Y 12
+#define SYS_VALUE_W 180
+#define SYS_BAR_X 16
+#define SYS_BAR_Y 74
+#define SYS_BAR_W (SYS_CARD_W - 32)
+#define SYS_BAR_H 14
+#define SYS_SUB_X 16
+#define SYS_SUB_Y 98
+#define SYS_ROWS 3
+
+/* 面板 2（服务状态）：汇总行 + 3×3 九宫格 */
+#define SVC_SUM_Y 58
+#define SVC_SUM_DOT_X 16
+#define SVC_SUM_TEXT_X 36
+#define SVC_CELL_X0 10
+#define SVC_CELL_Y0 100
+#define SVC_CELL_W 146
+#define SVC_CELL_H 116
+#define SVC_CELL_GAP 11
+#define SVC_CELL_DOT_X 14
+#define SVC_CELL_DOT_Y 14
+#define SVC_CELL_DOT_SIZE 10
+#define SVC_CELL_TAG_Y 36
+#define SVC_CELL_MS_Y 88
 
 #define CARD_PAD 14
 #define CARD_COLOR 0x1C1C1E
@@ -44,18 +78,38 @@
 #define COLOR_WAITING 0xFFD60A
 #define COLOR_DONE 0x8E8E93
 #define COLOR_MUTED 0x8B8D98
+#define COLOR_TRACK 0x2C2C2E
 
 static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作",
                                                "已结束"};
-static const char *const kSvcPrefix = "服务";
 static const char *const kDisconnected = "未连接";
+
+/* 面板 1/2 文案全部 ASCII：不占主机下发的 32 个字形名额 */
+static const char *const kSysTitles[SYS_ROWS] = {"CPU", "MEM", "GPU"};
+static const char *const kNoData = "N/A";
 
 static lv_obj_t *root;
 static lv_obj_t *state_bar;
 static lv_obj_t *bar_label;
 static lv_obj_t *time_label;
-static lv_obj_t *svc_label;
-static lv_obj_t *svc_dot;
+static lv_obj_t *panel_dot[PET_UI_PANEL_COUNT];
+static lv_obj_t *panel[PET_UI_PANEL_COUNT];
+static int s_panel;
+static void (*s_panel_cb)(int);
+
+/* 面板 1：三张卡片的数值、进度条、副标题 */
+static lv_obj_t *sys_value[SYS_ROWS];
+static lv_obj_t *sys_bar[SYS_ROWS];
+static lv_obj_t *sys_sub[SYS_ROWS];
+
+/* 面板 2：汇总行与九宫格格子 */
+static lv_obj_t *svc_sum_dot;
+static lv_obj_t *svc_sum_text;
+static lv_obj_t *svc_cell[PET_UI_SVC_MAX];
+static lv_obj_t *svc_state_dot[PET_UI_SVC_MAX];
+static lv_obj_t *svc_tag[PET_UI_SVC_MAX];
+static lv_obj_t *svc_ms[PET_UI_SVC_MAX];
+
 static lv_obj_t *batt_body;
 static lv_obj_t *batt_fill;
 static lv_obj_t *batt_cap;
@@ -105,16 +159,15 @@ static const char *const kSkins[] = {
 
 /* 文案设计约束：全量唯一汉字码点必须 ≤ PET_FONT_GLYPH_MAX(32)，
  * 否则字形缓存溢出导致每帧状态都触发重传循环。
- * 新增文案优先复用主界面已有字（异常进行中待操作已结束服务未连接）或 ASCII。
- * 菜单文案全部用 ASCII：主界面固定文案已占 16 个字形，
- * 余下 16 个名额留给主机标签里的动态中文字。 */
+ * 新增文案优先复用主界面已有字（异常进行中待操作已结束未连接）或 ASCII。
+ * 菜单与监控面板文案全部用 ASCII：主界面固定文案已占 14 个字形，
+ * 余下 18 个名额留给主机标签里的动态中文字。 */
 static const char *const kMenuSettings = "SET";
 static const char *const kSkinsTitle = "SKINS";
 static const char *const kBack = "Back";
 static const char *const kNoHost = "未连接";
 static const char *const kPushing = "Syncing";
 static const char *const kSwitched = "OK";
-static const char *const kTileFed = "FEED";
 static const char *const kTileBright = "LIGHT";
 static const char *const kTileOff = "OFF";
 static const char *const kTileSync = "SYNC";
@@ -122,22 +175,20 @@ static const char *const kTileSkin = "SKIN";
 static const char *const kTileRotate = "ROT";
 
 /* 下拉面板磁贴：文案与 pet_ui.h 的 PET_UI_ACT_* 对应（0 号进设置页） */
-static const char *const kTiles[7] = {
-    kMenuSettings, kTileFed, kTileBright, kTileOff, kTileSync, kTileSkin,
-    kTileRotate,
+static const char *const kTiles[6] = {
+    kMenuSettings, kTileBright, kTileOff, kTileSync, kTileSkin, kTileRotate,
 };
-/* 磁贴序号 → 动作码；PET_UI_ACT_WAKE 不占磁贴，所以不能直接用序号当动作码 */
-static const int kTileActs[7] = {
-    PET_UI_ACT_SETTINGS, PET_UI_ACT_FEED,    PET_UI_ACT_BRIGHT,
-    PET_UI_ACT_SCREEN_OFF, PET_UI_ACT_SYNC,  PET_UI_ACT_SKIN_NEXT,
-    PET_UI_ACT_ROTATE,
+/* 磁贴序号 → 动作码；PET_UI_ACT_WAKE / PANEL_NEXT 不占磁贴，
+   所以不能直接用序号当动作码 */
+static const int kTileActs[6] = {
+    PET_UI_ACT_SETTINGS, PET_UI_ACT_BRIGHT,    PET_UI_ACT_SCREEN_OFF,
+    PET_UI_ACT_SYNC,     PET_UI_ACT_SKIN_NEXT, PET_UI_ACT_ROTATE,
 };
-#define TILE_ACT_COUNT 7
+#define TILE_ACT_COUNT 6
 
 static const char *const kMenuStrings[] = {
-    kMenuSettings, kSkinsTitle, kPushing, kTileFed,
-    kTileBright,   kTileOff,    kTileSync, kTileSkin,
-    kTileRotate,
+    kMenuSettings, kSkinsTitle, kPushing, kTileBright,
+    kTileOff,      kTileSync,   kTileSkin, kTileRotate,
 };
 #define MENU_STR_COUNT (sizeof(kMenuStrings) / sizeof(kMenuStrings[0]))
 
@@ -598,6 +649,180 @@ static lv_obj_t *make_card(lv_obj_t *parent, int index)
     return card;
 }
 
+/* 占用率配色：越高越警示 */
+static lv_color_t pct_color(uint8_t pct)
+{
+    if (pct >= 90) {
+        return lv_color_hex(COLOR_ERROR);
+    }
+    if (pct >= 70) {
+        return lv_color_hex(COLOR_WAITING);
+    }
+    return lv_color_hex(COLOR_RUNNING);
+}
+
+static void build_panel_pet(lv_obj_t *parent)
+{
+    /* 桌宠底板：让顶栏 / 桌宠 / 计数三个区域边界清楚 */
+    lv_obj_t *stage = make_plain(parent, STAGE_X, STAGE_Y, STAGE_W, STAGE_H);
+    lv_obj_set_style_radius(stage, STAGE_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(stage, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, LV_PART_MAIN);
+
+    pet_img = lv_image_create(parent);
+    lv_obj_set_clickable(pet_img, false);
+    lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
+    /* 不要手动放大对象尺寸：LVGL 会把源图在对象内居中，导致缩放后整体偏移。
+       保持对象为源帧尺寸，由 scale 决定屏上显示尺寸。 */
+    lv_image_set_pivot(pet_img, 0, 0);
+    lv_image_set_scale(pet_img, PET_UI_PET_SCALE);
+    lv_obj_set_hidden(pet_img, true);
+
+    /* 缩放后的显示区比图像对象大，按显示区铺点击层，否则桌宠右侧和下侧点不到 */
+    pet_tap = make_plain(parent, PET_UI_PET_X, PET_UI_PET_Y, PET_UI_PET_W,
+                         PET_UI_PET_H);
+    lv_obj_set_clickable(pet_tap, true);
+    lv_obj_add_event_cb(pet_tap, pet_tap_event_cb, LV_EVENT_CLICKED, NULL);
+
+    frame_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
+    frame_dsc.header.w = PET_UI_FRAME_W;
+    frame_dsc.header.h = PET_UI_FRAME_H;
+    frame_dsc.data_size = (uint32_t)PET_UI_FRAME_W * PET_UI_FRAME_H * 2;
+    frame_dsc.data = NULL;
+
+    for (int i = 0; i < COL_COUNT; i++) {
+        int x = i * PET_UI_COL_W + PET_UI_CARD_INSET + CARD_PAD;
+        int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2 - CARD_PAD * 2;
+
+        make_card(parent, i);
+
+        col_title[i] = make_label(parent, x, 0, w, 0);
+        lv_obj_set_style_text_align(col_title[i], LV_TEXT_ALIGN_LEFT,
+                                    LV_PART_MAIN);
+        lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
+        lv_label_set_text(col_title[i], kTitles[i]);
+        place_baseline(col_title[i], GRID_TITLE_BASELINE);
+
+        col_value[i] = make_label(parent, x, 0, w, COLOR_TEXT);
+        lv_obj_set_style_text_align(col_value[i], LV_TEXT_ALIGN_LEFT,
+                                    LV_PART_MAIN);
+        lv_obj_set_style_text_font(col_value[i], &noto_48, LV_PART_MAIN);
+        lv_label_set_text(col_value[i], "0");
+        place_baseline(col_value[i], GRID_VALUE_BASELINE);
+    }
+}
+
+static void build_panel_sys(lv_obj_t *parent)
+{
+    for (int i = 0; i < SYS_ROWS; i++) {
+        int y = SYS_CARD_Y0 + i * (SYS_CARD_H + SYS_CARD_GAP);
+        lv_obj_t *card = make_plain(parent, SYS_CARD_X, y, SYS_CARD_W,
+                                    SYS_CARD_H);
+        lv_obj_t *title;
+
+        lv_obj_set_style_radius(card, CARD_RADIUS, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(card, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, LV_PART_MAIN);
+
+        title = make_label(card, SYS_TITLE_X, SYS_TITLE_Y, 120,
+                           COLOR_SECONDARY);
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+        lv_obj_set_style_text_font(title, &noto_24, LV_PART_MAIN);
+        lv_label_set_text(title, kSysTitles[i]);
+
+        sys_value[i] = make_label(card, SYS_CARD_W - SYS_VALUE_W - 16, 4,
+                                  SYS_VALUE_W, COLOR_TEXT);
+        lv_obj_set_style_text_align(sys_value[i], LV_TEXT_ALIGN_RIGHT,
+                                    LV_PART_MAIN);
+        lv_obj_set_style_text_font(sys_value[i], &noto_48, LV_PART_MAIN);
+        lv_label_set_text(sys_value[i], "--");
+
+        sys_bar[i] = lv_bar_create(card);
+        lv_obj_set_pos(sys_bar[i], SYS_BAR_X, SYS_BAR_Y);
+        lv_obj_set_size(sys_bar[i], SYS_BAR_W, SYS_BAR_H);
+        lv_bar_set_range(sys_bar[i], 0, 100);
+        lv_bar_set_value(sys_bar[i], 0, LV_ANIM_OFF);
+        lv_obj_set_style_radius(sys_bar[i], SYS_BAR_H / 2, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_TRACK),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_radius(sys_bar[i], SYS_BAR_H / 2, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_SECONDARY),
+                                  LV_PART_INDICATOR);
+
+        sys_sub[i] = make_label(card, SYS_SUB_X, SYS_SUB_Y, SYS_BAR_W,
+                                COLOR_MUTED);
+        lv_obj_set_style_text_align(sys_sub[i], LV_TEXT_ALIGN_LEFT,
+                                    LV_PART_MAIN);
+        lv_obj_set_style_text_font(sys_sub[i], &lv_font_montserrat_14,
+                                   LV_PART_MAIN);
+        lv_label_set_text(sys_sub[i], kNoData);
+    }
+}
+
+static void build_panel_svc(lv_obj_t *parent)
+{
+    svc_sum_dot = make_plain(parent, SVC_SUM_DOT_X, SVC_SUM_Y + 8,
+                             SVC_CELL_DOT_SIZE, SVC_CELL_DOT_SIZE);
+    lv_obj_set_style_radius(svc_sum_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(svc_sum_dot, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(svc_sum_dot, lv_color_hex(COLOR_SECONDARY),
+                              LV_PART_MAIN);
+
+    svc_sum_text = make_label(parent, SVC_SUM_TEXT_X, SVC_SUM_Y, 200,
+                              COLOR_TEXT);
+    lv_obj_set_style_text_align(svc_sum_text, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(svc_sum_text, &noto_24, LV_PART_MAIN);
+    lv_label_set_text(svc_sum_text, "--/--");
+
+    for (int i = 0; i < PET_UI_SVC_MAX; i++) {
+        int col = i % 3;
+        int row = i / 3;
+        int x = SVC_CELL_X0 + col * (SVC_CELL_W + SVC_CELL_GAP);
+        int y = SVC_CELL_Y0 + row * (SVC_CELL_H + SVC_CELL_GAP);
+
+        svc_cell[i] = make_plain(parent, x, y, SVC_CELL_W, SVC_CELL_H);
+        lv_obj_set_style_radius(svc_cell[i], CARD_RADIUS, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(svc_cell[i], lv_color_hex(CARD_COLOR),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(svc_cell[i], LV_OPA_COVER, LV_PART_MAIN);
+
+        svc_state_dot[i] = make_plain(svc_cell[i], SVC_CELL_DOT_X,
+                                      SVC_CELL_DOT_Y, SVC_CELL_DOT_SIZE,
+                                      SVC_CELL_DOT_SIZE);
+        lv_obj_set_style_radius(svc_state_dot[i], LV_RADIUS_CIRCLE,
+                                LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(svc_state_dot[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(svc_state_dot[i],
+                                  lv_color_hex(COLOR_SECONDARY), LV_PART_MAIN);
+
+        svc_tag[i] = make_label(svc_cell[i], 0, SVC_CELL_TAG_Y, SVC_CELL_W,
+                                COLOR_TEXT);
+        /* noto_32 只有数字，标签是字母，必须用全 ASCII 的 noto_24 */
+        lv_obj_set_style_text_font(svc_tag[i], &noto_24, LV_PART_MAIN);
+        lv_label_set_text(svc_tag[i], "--");
+
+        svc_ms[i] = make_label(svc_cell[i], 0, SVC_CELL_MS_Y, SVC_CELL_W,
+                               COLOR_MUTED);
+        lv_obj_set_style_text_font(svc_ms[i], &lv_font_montserrat_14,
+                                   LV_PART_MAIN);
+        lv_label_set_text(svc_ms[i], "");
+
+        lv_obj_set_hidden(svc_cell[i], true);
+    }
+}
+
+/* 面板常驻、只切显隐：反复 create/delete 会在 32KB 池里抖出碎片 */
+static void apply_panel(void)
+{
+    for (int i = 0; i < PET_UI_PANEL_COUNT; i++) {
+        lv_obj_set_hidden(panel[i], i != s_panel);
+        lv_obj_set_style_bg_color(panel_dot[i],
+                                  lv_color_hex(i == s_panel ? COLOR_TEXT
+                                                            : COLOR_HANDLE),
+                                  LV_PART_MAIN);
+    }
+}
+
 void pet_ui_init(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -629,18 +854,14 @@ void pet_ui_init(void)
     lv_obj_set_height(time_label, noto_24.line_height);
     lv_obj_set_hidden(time_label, true);
 
-    svc_label = make_label(root, SVC_LABEL_X, BAR_TEXT_Y, SVC_LABEL_W,
-                           COLOR_SECONDARY);
-    lv_obj_set_style_text_align(svc_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_label_set_long_mode(svc_label, LV_LABEL_LONG_DOT);
-    lv_label_set_text(svc_label, "--/--");
-
-    svc_dot = make_plain(root, SVC_DOT_X, STATE_DOT_Y, STATE_DOT_SIZE,
-                         STATE_DOT_SIZE);
-    lv_obj_set_style_radius(svc_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(svc_dot, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_SECONDARY),
-                              LV_PART_MAIN);
+    for (int i = 0; i < PET_UI_PANEL_COUNT; i++) {
+        panel_dot[i] = make_plain(root, PANEL_DOT_X0 + i * PANEL_DOT_STEP,
+                                  STATE_DOT_Y, PANEL_DOT_SIZE, PANEL_DOT_SIZE);
+        lv_obj_set_style_radius(panel_dot[i], LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(panel_dot[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(panel_dot[i], lv_color_hex(COLOR_HANDLE),
+                                  LV_PART_MAIN);
+    }
 
     /* 电池组：图形图标不占主机字库，百分比用内置小字号 */
     batt_body = make_plain(root, BATT_X, BATT_Y, BATT_W, BATT_H);
@@ -669,58 +890,20 @@ void pet_ui_init(void)
                                 LV_PART_MAIN);
     lv_label_set_text(batt_text, "--");
 
-    /* 顶栏高度的透明手势条：按住下拉开菜单，不挡桌宠点击 */
+    for (int i = 0; i < PET_UI_PANEL_COUNT; i++) {
+        panel[i] = make_plain(root, 0, 0, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+    }
+    build_panel_pet(panel[0]);
+    build_panel_sys(panel[1]);
+    build_panel_svc(panel[2]);
+
+    /* 手势条最后建，保证盖在三个面板之上；按住下拉开菜单 */
     pull_strip = make_plain(root, 0, 0, PET_UI_SCREEN_W, PET_UI_BAR_H);
     lv_obj_set_clickable(pull_strip, true);
     lv_obj_add_event_cb(pull_strip, pull_event_cb, LV_EVENT_ALL, NULL);
 
-    /* 桌宠底板：让顶栏 / 桌宠 / 计数三个区域边界清楚 */
-    lv_obj_t *stage = make_plain(root, STAGE_X, STAGE_Y, STAGE_W, STAGE_H);
-    lv_obj_set_style_radius(stage, STAGE_RADIUS, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(stage, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, LV_PART_MAIN);
-
-    pet_img = lv_image_create(root);
-    lv_obj_set_clickable(pet_img, false);
-    lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
-    /* 不要手动放大对象尺寸：LVGL 会把源图在对象内居中，导致缩放后整体偏移。
-       保持对象为源帧尺寸，由 scale 决定屏上显示尺寸。 */
-    lv_image_set_pivot(pet_img, 0, 0);
-    lv_image_set_scale(pet_img, PET_UI_PET_SCALE);
-    lv_obj_set_hidden(pet_img, true);
-
-    /* 缩放后的显示区比图像对象大，按显示区铺点击层，否则桌宠右侧和下侧点不到 */
-    pet_tap = make_plain(root, PET_UI_PET_X, PET_UI_PET_Y, PET_UI_PET_W,
-                         PET_UI_PET_H);
-    lv_obj_set_clickable(pet_tap, true);
-    lv_obj_add_event_cb(pet_tap, pet_tap_event_cb, LV_EVENT_CLICKED, NULL);
-
-    frame_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
-    frame_dsc.header.w = PET_UI_FRAME_W;
-    frame_dsc.header.h = PET_UI_FRAME_H;
-    frame_dsc.data_size = (uint32_t)PET_UI_FRAME_W * PET_UI_FRAME_H * 2;
-    frame_dsc.data = NULL;
-
-    for (int i = 0; i < COL_COUNT; i++) {
-        int x = i * PET_UI_COL_W + PET_UI_CARD_INSET + CARD_PAD;
-        int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2 - CARD_PAD * 2;
-
-        make_card(root, i);
-
-        col_title[i] = make_label(root, x, 0, w, 0);
-        lv_obj_set_style_text_align(col_title[i], LV_TEXT_ALIGN_LEFT,
-                                    LV_PART_MAIN);
-        lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
-        lv_label_set_text(col_title[i], kTitles[i]);
-        place_baseline(col_title[i], GRID_TITLE_BASELINE);
-
-        col_value[i] = make_label(root, x, 0, w, COLOR_TEXT);
-        lv_obj_set_style_text_align(col_value[i], LV_TEXT_ALIGN_LEFT,
-                                    LV_PART_MAIN);
-        lv_obj_set_style_text_font(col_value[i], &noto_48, LV_PART_MAIN);
-        lv_label_set_text(col_value[i], "0");
-        place_baseline(col_value[i], GRID_VALUE_BASELINE);
-    }
+    s_panel = 0;
+    apply_panel();
 }
 
 void pet_ui_set_offset(int dx, int dy)
@@ -737,10 +920,8 @@ void pet_ui_set_font(const lv_font_t *font)
     }
     s_font = font;
     lv_obj_set_style_text_font(bar_label, font, LV_PART_MAIN);
-    lv_obj_set_style_text_font(svc_label, font, LV_PART_MAIN);
     /* 省略号模式只有在高度放不下第二行时才生效，所以要把高度钉成一行 */
     lv_obj_set_height(bar_label, font->line_height);
-    lv_obj_set_height(svc_label, font->line_height);
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_set_style_text_font(col_title[i], font, LV_PART_MAIN);
         place_baseline(col_title[i], GRID_TITLE_BASELINE);
@@ -750,7 +931,6 @@ void pet_ui_set_font(const lv_font_t *font)
 void pet_ui_invalidate_text(void)
 {
     lv_obj_invalidate(bar_label);
-    lv_obj_invalidate(svc_label);
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_invalidate(col_title[i]);
     }
@@ -762,9 +942,6 @@ size_t pet_ui_fixed_codepoints(uint32_t *out, size_t max)
 
     for (int i = 0; i < COL_COUNT && n < max; i++) {
         n += pet_font_utf8_decode(kTitles[i], out + n, max - n);
-    }
-    if (n < max) {
-        n += pet_font_utf8_decode(kSvcPrefix, out + n, max - n);
     }
     if (n < max) {
         n += pet_font_utf8_decode(kDisconnected, out + n, max - n);
@@ -786,21 +963,11 @@ void pet_ui_set_status(const pet_status_t *st)
         lv_label_set_text(bar_label, st->label);
         lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
                                     LV_PART_MAIN);
-        snprintf(buf, sizeof(buf), "%s %u/%u", kSvcPrefix, st->services_up,
-                 st->services_total);
-        lv_label_set_text(svc_label, buf);
-        lv_obj_set_style_bg_color(svc_dot,
-                                  st->services_ok ? lv_color_hex(COLOR_RUNNING)
-                                                  : lv_color_hex(COLOR_ERROR),
-                                  LV_PART_MAIN);
     } else {
         state_color = lv_color_hex(COLOR_SECONDARY);
         lv_label_set_text(bar_label, kDisconnected);
         lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_SECONDARY),
                                     LV_PART_MAIN);
-        lv_label_set_text(svc_label, "--/--");
-        lv_obj_set_style_bg_color(svc_dot, lv_color_hex(COLOR_SECONDARY),
-                                  LV_PART_MAIN);
     }
 
     lv_obj_set_style_bg_color(state_bar, state_color, LV_PART_MAIN);
@@ -896,6 +1063,139 @@ void pet_ui_set_current_pet(const char *pet)
 void pet_ui_set_menu_cb(void (*cb)(int act))
 {
     s_menu_cb = cb;
+}
+
+void pet_ui_set_panel_cb(void (*cb)(int idx))
+{
+    s_panel_cb = cb;
+}
+
+int pet_ui_panel(void)
+{
+    return s_panel;
+}
+
+void pet_ui_set_panel(int idx)
+{
+    int n = PET_UI_PANEL_COUNT;
+
+    idx = ((idx % n) + n) % n;
+    if (idx == s_panel) {
+        return;
+    }
+    s_panel = idx;
+    apply_panel();
+    if (s_panel_cb) {
+        s_panel_cb(s_panel);
+    }
+}
+
+static void set_sys_row(int i, bool have, uint8_t pct, const char *sub)
+{
+    char buf[16];
+
+    /* 大号数字用 noto_48，它只有数字字形，百分号会显示成方框；
+       百分比由下面的进度条表达，数字后面不加 % */
+    if (!have) {
+        lv_label_set_text(sys_value[i], "--");
+        lv_obj_set_style_text_color(sys_value[i], lv_color_hex(COLOR_MUTED),
+                                    LV_PART_MAIN);
+        lv_bar_set_value(sys_bar[i], 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(sys_bar[i], lv_color_hex(COLOR_SECONDARY),
+                                  LV_PART_INDICATOR);
+        lv_label_set_text(sys_sub[i], kNoData);
+        return;
+    }
+
+    snprintf(buf, sizeof(buf), "%u", pct);
+    lv_label_set_text(sys_value[i], buf);
+    lv_obj_set_style_text_color(sys_value[i], lv_color_hex(COLOR_TEXT),
+                                LV_PART_MAIN);
+    lv_bar_set_value(sys_bar[i], pct, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(sys_bar[i], pct_color(pct), LV_PART_INDICATOR);
+    lv_label_set_text(sys_sub[i], sub);
+}
+
+void pet_ui_set_sys(const pet_sys_t *sys)
+{
+    char sub[48];
+
+    if (!sys) {
+        for (int i = 0; i < SYS_ROWS; i++) {
+            set_sys_row(i, false, 0, NULL);
+        }
+        return;
+    }
+
+    snprintf(sub, sizeof(sub), "%u cores", sys->cores);
+    set_sys_row(0, true, sys->cpu_pct, sub);
+
+    snprintf(sub, sizeof(sub), "%lu / %lu MB", (unsigned long)sys->mem_used_mb,
+             (unsigned long)sys->mem_total_mb);
+    set_sys_row(1, true, sys->mem_pct, sub);
+
+    if (!sys->gpu_ok) {
+        set_sys_row(2, false, 0, NULL);
+        return;
+    }
+    snprintf(sub, sizeof(sub), "%lu / %lu MB  %d C  %u W",
+             (unsigned long)sys->vram_used_mb,
+             (unsigned long)sys->vram_total_mb, (int)sys->gpu_temp_c,
+             (unsigned)sys->gpu_power_w);
+    set_sys_row(2, true, sys->gpu_pct, sub);
+}
+
+void pet_ui_set_svc(const pet_svc_t *svc)
+{
+    char buf[24];
+
+    if (!svc) {
+        lv_label_set_text(svc_sum_text, "--/--");
+        lv_obj_set_style_bg_color(svc_sum_dot, lv_color_hex(COLOR_SECONDARY),
+                                  LV_PART_MAIN);
+        for (int i = 0; i < PET_UI_SVC_MAX; i++) {
+            lv_obj_set_hidden(svc_cell[i], true);
+        }
+        return;
+    }
+
+    snprintf(buf, sizeof(buf), "%u/%u", svc->up, svc->total);
+    lv_label_set_text(svc_sum_text, buf);
+    lv_obj_set_style_bg_color(svc_sum_dot,
+                              lv_color_hex(svc->total > 0 && svc->up == svc->total
+                                               ? COLOR_RUNNING
+                                               : COLOR_ERROR),
+                              LV_PART_MAIN);
+
+    for (int i = 0; i < PET_UI_SVC_MAX; i++) {
+        const pet_svc_item_t *it;
+        uint32_t dot;
+
+        if (i >= svc->count) {
+            lv_obj_set_hidden(svc_cell[i], true);
+            continue;
+        }
+        it = &svc->items[i];
+        lv_obj_set_hidden(svc_cell[i], false);
+
+        dot = it->state == PET_SVC_UP
+                  ? COLOR_RUNNING
+                  : (it->state == PET_SVC_DISABLED ? COLOR_SECONDARY
+                                                   : COLOR_ERROR);
+        lv_obj_set_style_bg_color(svc_state_dot[i], lv_color_hex(dot),
+                                  LV_PART_MAIN);
+
+        lv_label_set_text(svc_tag[i], it->tag[0] ? it->tag : "--");
+
+        if (it->state == PET_SVC_UP) {
+            snprintf(buf, sizeof(buf), "%u ms", (unsigned)it->latency_ms);
+        } else if (it->state == PET_SVC_DISABLED) {
+            snprintf(buf, sizeof(buf), "OFF");
+        } else {
+            snprintf(buf, sizeof(buf), "DOWN");
+        }
+        lv_label_set_text(svc_ms[i], buf);
+    }
 }
 
 void pet_ui_set_rotate_state(bool on)
