@@ -15,6 +15,7 @@
 #define DRAW_BUF_H 60
 #define RENDER_TICKS 20
 #define TICK_MS 5
+#define CARD_RGB565 0x18E3 /* 状态卡底色 #1C1C1E 的 RGB565 */
 #define GLYPH_SIZE 24
 #define GLYPH_BYTES (GLYPH_SIZE * PET_FONT_GLYPH_H_MAX)
 #define GLYPH_FILE "glyphs.bin"
@@ -266,15 +267,18 @@ static int region_pixels(int x0, int y0, int w, int h)
 static int stray_pixels(void)
 {
     int n = 0;
+    int card_bottom = PET_UI_GRID_Y + PET_UI_GRID_H - 9; /* 卡片最后一行的 y */
 
     for (int y = 0; y < SCREEN_H; y++) {
         for (int x = 0; x < SCREEN_W; x++) {
-            bool gap = (y >= 40 && y <= 51) ||   /* 顶栏与桌宠底板之间 */
-                       (y >= 472) ||             /* 计数卡片下方 */
-                       (y >= PET_UI_GRID_Y && y <= 471 &&
-                        (x < PET_UI_CARD_INSET ||
-                         x >= SCREEN_W - PET_UI_CARD_INSET ||
-                         (x % PET_UI_COL_W) >= PET_UI_COL_W - PET_UI_CARD_INSET));
+            bool gap = (y >= 42 && y <= 51) ||   /* 顶栏标签(到 41 行)与桌宠底板之间 */
+                       (y > card_bottom) ||      /* 计数卡片下方 */
+                       (y >= PET_UI_GRID_Y && y <= card_bottom &&
+                        (x < PET_UI_GRID_X + PET_UI_CARD_INSET ||
+                         x >= PET_UI_GRID_X + PET_UI_COL_W * 4 -
+                                  PET_UI_CARD_INSET ||
+                         ((x - PET_UI_GRID_X) % PET_UI_COL_W) >=
+                             PET_UI_COL_W - PET_UI_CARD_INSET));
             if (!gap) {
                 continue;
             }
@@ -285,6 +289,39 @@ static int stray_pixels(void)
         }
     }
     return n;
+}
+
+/* 指定矩形里等于某 RGB565 颜色的像素数 */
+static int region_color_pixels(int x0, int y0, int w, int h, uint16_t color)
+{
+    int n = 0;
+
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            uint16_t v = (uint16_t)((framebuffer[i] << 8) | framebuffer[i + 1]);
+
+            if (v == color) {
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+/* 指定矩形的内容指纹：用来确认画面真的变了（滚动、位移） */
+static uint32_t region_hash(int x0, int y0, int w, int h)
+{
+    uint32_t hsh = 2166136261u;
+
+    for (int y = y0; y < y0 + h; y++) {
+        for (int x = x0; x < x0 + w; x++) {
+            size_t i = ((size_t)y * SCREEN_W + x) * 2;
+            hsh = (hsh ^ framebuffer[i]) * 16777619u;
+            hsh = (hsh ^ framebuffer[i + 1]) * 16777619u;
+        }
+    }
+    return hsh;
 }
 
 /* 桌宠显示区里既不是黑也不是底板色的像素数：用来确认帧真的画出来了 */
@@ -433,6 +470,16 @@ static void touch_checks(void)
     tap(PET_UI_PET_X + PET_UI_PET_W + 1, PET_UI_PET_Y + 20);
     expect(g_touch_on_pet == 3, "位移后新右边缘内侧 → 触发");
     pet_ui_set_offset(0, 0);
+
+    pet_ui_set_drift(-PET_UI_DRIFT_RANGE, 0);
+    tap(PET_UI_PET_X - PET_UI_DRIFT_RANGE - 1, PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 3, "方向位移后新左边缘外侧 → 不触发");
+    tap(PET_UI_PET_X - PET_UI_DRIFT_RANGE + 2, PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 4, "方向位移后新左边缘内侧 → 触发");
+    tap(PET_UI_PET_X + PET_UI_PET_W - PET_UI_DRIFT_RANGE + 1,
+        PET_UI_PET_Y + 20);
+    expect(g_touch_on_pet == 4, "方向位移后新右边缘外侧 → 不触发");
+    pet_ui_set_drift(0, 0);
 }
 
 static uint8_t g_brightness;
@@ -440,6 +487,8 @@ static bool g_display_on;
 static int g_shift_dx;
 static int g_shift_dy;
 static int g_shift_count;
+static int g_drift_dx;
+static int g_drift_dy;
 
 static void sim_set_brightness(uint8_t percent)
 {
@@ -459,10 +508,189 @@ static void sim_set_offset(int dx, int dy)
     pet_ui_set_offset(dx, dy);
 }
 
+static void sim_set_drift(int dx, int dy)
+{
+    g_drift_dx = dx;
+    g_drift_dy = dy;
+    pet_ui_set_drift(dx, dy);
+}
+
+/* 顶栏跑马灯：标签在裁剪容器里滚动，容器外不能有像素，内容确实随时间在动。
+   坐标与 pet_ui.c 的 BAR_LABEL_X / BAR_LABEL_W / BAR_TEXT_Y 保持一致 */
+#define BAR_LABEL_X0 34
+#define BAR_LABEL_W0 168
+#define BAR_TEXT_Y0 12
+#define BAR_LABEL_H0 30
+
+/* 标签区每一列有没有墨迹：比整块哈希更能容忍局部重绘留下的陈旧像素 */
+static void bar_profile(char *out)
+{
+    for (int i = 0; i < BAR_LABEL_W0; i++) {
+        bool ink = false;
+
+        for (int y = BAR_TEXT_Y0; y < BAR_TEXT_Y0 + BAR_LABEL_H0; y++) {
+            size_t p = ((size_t)y * SCREEN_W + BAR_LABEL_X0 + i) * 2;
+            if (framebuffer[p] || framebuffer[p + 1]) {
+                ink = true;
+                break;
+            }
+        }
+        out[i] = ink ? '#' : '.';
+    }
+    out[BAR_LABEL_W0] = '\0';
+}
+
+static int profile_diff(const char *a, const char *b)
+{
+    int n = 0;
+
+    for (int i = 0; i < BAR_LABEL_W0; i++) {
+        if (a[i] != b[i]) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void marquee_checks(pet_status_t *st)
+{
+    char at_start[BAR_LABEL_W0 + 1];
+    char scrolled[BAR_LABEL_W0 + 1];
+    char after_repeat[BAR_LABEL_W0 + 1];
+
+    printf("scenario: top bar marquee\n");
+    st->connected = true;
+    st->action = PET_ACTION_RUNNING;
+    /* 换一次文字强制重启动画，之后的起点才是确定的 x=0 */
+    snprintf(st->label, sizeof(st->label), "%s", "restart");
+    pet_ui_set_status(st);
+    snprintf(st->label, sizeof(st->label), "%s", kLabels[0]);
+    pet_ui_set_status(st);
+    render(1);
+
+    expect(region_pixels(BAR_LABEL_X0, BAR_TEXT_Y0, BAR_LABEL_W0,
+                         BAR_LABEL_H0) > 0, "顶栏标签已显示");
+    expect(region_pixels(BAR_LABEL_X0 + BAR_LABEL_W0, BAR_TEXT_Y0, 4,
+                         BAR_LABEL_H0) == 0, "标签没有溢出到时间左侧");
+    expect(region_pixels(28, BAR_TEXT_Y0, 6, BAR_LABEL_H0) == 0,
+           "标签没有溢出到状态点右侧");
+
+    bar_profile(at_start);
+    render(400); /* 2s，36px/s 下滚约 72px */
+    bar_profile(scrolled);
+    expect(profile_diff(at_start, scrolled) > 20, "标签内容随时间滚动");
+
+    /* 同一段文字重复下发：画面必须停在滚动后的位置，不能被拉回起点
+       （拉回起点的话 after_repeat 会和 at_start 几乎一样），否则状态帧一多标签就一直抖 */
+    pet_ui_set_status(st);
+    render(20); /* 100ms：够跑一次显示刷新，位置差约 3.6px */
+    bar_profile(after_repeat);
+    expect(profile_diff(after_repeat, scrolled) <
+               profile_diff(after_repeat, at_start),
+           "重复状态帧不打断滚动");
+}
+
+/* 单个像素是否等于某 RGB565 颜色 */
+static bool pixel_is(int x, int y, uint16_t color)
+{
+    size_t i = ((size_t)y * SCREEN_W + x) * 2;
+
+    return (uint16_t)((framebuffer[i] << 8) | framebuffer[i + 1]) == color;
+}
+
+/* 状态卡上沿正好落在 PET_UI_GRID_Y + dy：上一行不是卡片色，卡片内是卡片色 */
+static bool card_top_at(int dx, int dy)
+{
+    int x = PET_UI_GRID_X + dx + PET_UI_CARD_INSET + 50; /* 上沿中点，避开圆角 */
+    int top = PET_UI_GRID_Y + dy;
+
+    return !pixel_is(x, top - 1, CARD_RGB565) &&
+           pixel_is(x, top + 1, CARD_RGB565);
+}
+
+/* 方向位移：30s 一段，段内一次往返，四段依次是上下、下上、左右、右左 */
+static void drift_checks(void)
+{
+    pet_guard_ops_t ops = { sim_set_brightness, sim_set_display_on,
+                            sim_set_offset, sim_set_drift };
+    const int half = PET_GUARD_DRIFT_INTERVAL_MS / 2;
+    int64_t t = 0;
+
+    printf("scenario: drift\n");
+    pet_guard_init(&ops);
+    pet_guard_tick(t, true);
+
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == -PET_GUARD_DRIFT_RANGE,
+           "上下：15s 到上端点");
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == 0, "上下：30s 回到原位");
+
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == PET_GUARD_DRIFT_RANGE,
+           "下上：15s 到下端点");
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == 0, "下上：30s 回到原位");
+
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == -PET_GUARD_DRIFT_RANGE && g_drift_dy == 0,
+           "左右：15s 到左端点");
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == 0, "左右：30s 回到原位");
+
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == PET_GUARD_DRIFT_RANGE && g_drift_dy == 0,
+           "右左：15s 到右端点");
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == 0, "右左：30s 回到原位");
+
+    t += half;
+    pet_guard_tick(t, true);
+    expect(g_drift_dx == 0 && g_drift_dy == -PET_GUARD_DRIFT_RANGE,
+           "第 5 段回到上下");
+
+    /* 上面的时间推进已经触发过整屏 ±2px 像素位移（由 guard_checks 单独验），
+       量方向位移的边界前先归零，否则量到的是两种位移叠加后的位置 */
+    pet_ui_set_offset(0, 0);
+
+    /* 方向位移不能把桌宠推出底板、把状态卡推进底板 */
+    pet_ui_set_drift(-PET_UI_DRIFT_RANGE, -PET_UI_DRIFT_RANGE);
+    render(RENDER_TICKS);
+    expect(region_pixels(0, 42, SCREEN_W, 10) == 0,
+           "左上端点：桌宠没有越过底板上沿");
+    expect(region_pixels(0, 52, 8, 320) == 0 &&
+               region_pixels(SCREEN_W - 8, 52, 8, 320) == 0,
+           "左上端点：桌宠没有越出底板左右沿");
+    expect(region_color_pixels(0, 52, SCREEN_W, 320, CARD_RGB565) == 0 &&
+               card_top_at(-PET_UI_DRIFT_RANGE, -PET_UI_DRIFT_RANGE),
+           "左上端点：状态卡没有压到底板");
+
+    pet_ui_set_drift(PET_UI_DRIFT_RANGE, PET_UI_DRIFT_RANGE);
+    render(RENDER_TICKS);
+    expect(region_pixels(0, 42, SCREEN_W, 10) == 0,
+           "右下端点：桌宠没有越过底板上沿");
+    expect(region_pixels(0, 372, SCREEN_W, 32) == 0,
+           "右下端点：桌宠没有越过底板下沿");
+    expect(region_color_pixels(0, 52, SCREEN_W, 320, CARD_RGB565) == 0 &&
+               card_top_at(PET_UI_DRIFT_RANGE, PET_UI_DRIFT_RANGE),
+           "右下端点：状态卡没有压到底板");
+
+    pet_ui_set_drift(0, 0);
+    render(RENDER_TICKS);
+}
+
 static void guard_checks(void)
 {
     pet_guard_ops_t ops = { sim_set_brightness, sim_set_display_on,
-                            sim_set_offset };
+                            sim_set_offset, sim_set_drift };
     int seen[25][2];
     int64_t t = 0;
     bool distinct = true;
@@ -800,8 +1028,20 @@ int main(void)
     pet_ui_set_offset(0, 0);
     render(RENDER_TICKS);
 
+    printf("scenario: drift preview\n");
+    pet_ui_set_drift(0, -PET_UI_DRIFT_RANGE);
+    render(RENDER_TICKS);
+    dump("10-drift-up");
+    pet_ui_set_drift(PET_UI_DRIFT_RANGE, 0);
+    render(RENDER_TICKS);
+    dump("11-drift-right");
+    pet_ui_set_drift(0, 0);
+    render(RENDER_TICKS);
+
     boundary_checks(&st, pet_frame);
     touch_checks();
+    marquee_checks(&st);
+    drift_checks();
     guard_checks();
     panel_checks();
 

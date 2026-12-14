@@ -9,9 +9,13 @@
 
 #define COL_COUNT 4
 #define BAR_TEXT_Y 12
-/* 计数卡片里的标题与数字按基线定位，换字号时数字才不会上下飘 */
-#define GRID_TITLE_BASELINE (PET_UI_GRID_Y + 39)
-#define GRID_VALUE_BASELINE (PET_UI_GRID_Y + 80)
+/* 计数卡片里的标题与数字按基线定位（相对卡片行顶），换字号时数字才不会上下飘 */
+#define GRID_TITLE_BASELINE 29
+#define GRID_VALUE_BASELINE 68
+
+/* 顶栏标签跑马灯：文字短于显示区也滚，静止的亮字最容易烧屏 */
+#define BAR_MARQUEE_GAP_SPACES 8
+#define BAR_MARQUEE_SPEED_PX_S 36
 
 /* 顶栏：状态点 + 标签 …… 时间 + 面板指示点 + 电池 */
 #define STATE_DOT_X 20
@@ -54,7 +58,7 @@
 #define SVC_CELL_TAG_Y 54
 #define SVC_CELL_MS_Y 92
 
-#define CARD_PAD 14
+#define CARD_PAD 10
 #define CARD_COLOR 0x1C1C1E
 #define CARD_RADIUS 20
 
@@ -86,6 +90,7 @@ static const char *const kNoData = "N/A";
 
 static lv_obj_t *root;
 static lv_obj_t *state_bar;
+static lv_obj_t *bar_clip;
 static lv_obj_t *bar_label;
 static lv_obj_t *time_label;
 static lv_obj_t *panel_dot[PET_UI_PANEL_COUNT];
@@ -120,8 +125,10 @@ static lv_obj_t *batt_text;
 #define BATT_TEXT_X 434
 #define BATT_TEXT_W 38
 #define COLOR_BATT_CHG 0x3B82F6
+static lv_obj_t *pet_box;
 static lv_obj_t *pet_img;
 static lv_obj_t *pet_tap;
+static lv_obj_t *grid_box;
 static lv_obj_t *col_title[COL_COUNT];
 static lv_obj_t *col_value[COL_COUNT];
 
@@ -637,7 +644,7 @@ static void place_baseline(lv_obj_t *label, int baseline)
 static lv_obj_t *make_card(lv_obj_t *parent, int index)
 {
     lv_obj_t *card = make_plain(parent, index * PET_UI_COL_W + PET_UI_CARD_INSET,
-                                PET_UI_GRID_Y, PET_UI_COL_W - PET_UI_CARD_INSET * 2,
+                                0, PET_UI_COL_W - PET_UI_CARD_INSET * 2,
                                 PET_UI_GRID_H - 8);
 
     lv_obj_set_style_radius(card, CARD_RADIUS, LV_PART_MAIN);
@@ -666,9 +673,13 @@ static void build_panel_pet(lv_obj_t *parent)
     lv_obj_set_style_bg_color(stage, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(stage, LV_OPA_COVER, LV_PART_MAIN);
 
-    pet_img = lv_image_create(parent);
+    /* 桌宠与点击层挂在同一个容器里：方向位移时一起动，命中区自动跟随 */
+    pet_box = make_plain(parent, PET_UI_PET_X, PET_UI_PET_Y, PET_UI_PET_W,
+                         PET_UI_PET_H);
+
+    pet_img = lv_image_create(pet_box);
     lv_obj_set_clickable(pet_img, false);
-    lv_obj_set_pos(pet_img, PET_UI_PET_X, PET_UI_PET_Y);
+    lv_obj_set_pos(pet_img, 0, 0);
     /* 不要手动放大对象尺寸：LVGL 会把源图在对象内居中，导致缩放后整体偏移。
        保持对象为源帧尺寸，由 scale 决定屏上显示尺寸。 */
     lv_image_set_pivot(pet_img, 0, 0);
@@ -676,8 +687,7 @@ static void build_panel_pet(lv_obj_t *parent)
     lv_obj_set_hidden(pet_img, true);
 
     /* 缩放后的显示区比图像对象大，按显示区铺点击层，否则桌宠右侧和下侧点不到 */
-    pet_tap = make_plain(parent, PET_UI_PET_X, PET_UI_PET_Y, PET_UI_PET_W,
-                         PET_UI_PET_H);
+    pet_tap = make_plain(pet_box, 0, 0, PET_UI_PET_W, PET_UI_PET_H);
     lv_obj_set_clickable(pet_tap, true);
     lv_obj_add_event_cb(pet_tap, pet_tap_event_cb, LV_EVENT_CLICKED, NULL);
 
@@ -687,20 +697,24 @@ static void build_panel_pet(lv_obj_t *parent)
     frame_dsc.data_size = (uint32_t)PET_UI_FRAME_W * PET_UI_FRAME_H * 2;
     frame_dsc.data = NULL;
 
+    /* 四张状态卡整体挂在一个容器里，方向位移时卡片与数字一起动 */
+    grid_box = make_plain(parent, PET_UI_GRID_X, PET_UI_GRID_Y,
+                          PET_UI_COL_W * COL_COUNT, PET_UI_GRID_H);
+
     for (int i = 0; i < COL_COUNT; i++) {
         int x = i * PET_UI_COL_W + PET_UI_CARD_INSET + CARD_PAD;
         int w = PET_UI_COL_W - PET_UI_CARD_INSET * 2 - CARD_PAD * 2;
 
-        make_card(parent, i);
+        make_card(grid_box, i);
 
-        col_title[i] = make_label(parent, x, 0, w, 0);
+        col_title[i] = make_label(grid_box, x, 0, w, 0);
         lv_obj_set_style_text_align(col_title[i], LV_TEXT_ALIGN_LEFT,
                                     LV_PART_MAIN);
         lv_obj_set_style_text_color(col_title[i], col_color(i), LV_PART_MAIN);
         lv_label_set_text(col_title[i], kTitles[i]);
         place_baseline(col_title[i], GRID_TITLE_BASELINE);
 
-        col_value[i] = make_label(parent, x, 0, w, COLOR_TEXT);
+        col_value[i] = make_label(grid_box, x, 0, w, COLOR_TEXT);
         lv_obj_set_style_text_align(col_value[i], LV_TEXT_ALIGN_LEFT,
                                     LV_PART_MAIN);
         lv_obj_set_style_text_font(col_value[i], &noto_48, LV_PART_MAIN);
@@ -822,6 +836,59 @@ static void apply_panel(void)
     }
 }
 
+static char s_bar_text[PET_UI_LABEL_MAX];
+
+static void marquee_x_cb(void *obj, int32_t v)
+{
+    lv_obj_set_x((lv_obj_t *)obj, v);
+}
+
+/* 顶栏标签跑马灯：把文字拼成两段完全相同的副本，滚过一段的距离就能无缝接回开头。
+   文字短于显示区也照滚——长时间静止的亮字才是烧屏的来源。 */
+static void marquee_restart(void)
+{
+    const lv_font_t *font =
+        lv_obj_get_style_text_font(bar_label, LV_PART_MAIN);
+    char spaces[BAR_MARQUEE_GAP_SPACES + 1];
+    char buf[PET_UI_LABEL_MAX * 2 + BAR_MARQUEE_GAP_SPACES + 1];
+    lv_point_t one;
+    lv_point_t both;
+    int32_t travel;
+    lv_anim_t a;
+
+    lv_anim_delete(bar_label, marquee_x_cb);
+    lv_obj_set_x(bar_label, 0);
+    if (!s_bar_text[0]) {
+        lv_label_set_text(bar_label, "");
+        return;
+    }
+
+    memset(spaces, ' ', BAR_MARQUEE_GAP_SPACES);
+    spaces[BAR_MARQUEE_GAP_SPACES] = '\0';
+    snprintf(buf, sizeof(buf), "%s%s%s", s_bar_text, spaces, s_bar_text);
+    lv_label_set_text(bar_label, buf);
+
+    /* 滚动一个周期 = 一份文字 + 间隔。间隔单独量会得到 0（纯空格串的宽度按 0 计），
+       所以量整串再减掉一份文字 */
+    lv_text_get_size(&one, s_bar_text, font, 0, 0, LV_COORD_MAX,
+                     LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&both, buf, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    travel = both.x - one.x;
+    if (travel <= 0) {
+        return;
+    }
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, bar_label);
+    lv_anim_set_exec_cb(&a, marquee_x_cb);
+    lv_anim_set_values(&a, 0, -travel);
+    lv_anim_set_duration(&a, (uint32_t)((int64_t)travel * 1000 /
+                                        BAR_MARQUEE_SPEED_PX_S));
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_start(&a);
+}
+
 void pet_ui_init(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -838,12 +905,19 @@ void pet_ui_init(void)
     lv_obj_set_style_bg_color(state_bar, lv_color_hex(COLOR_SECONDARY),
                               LV_PART_MAIN);
 
-    bar_label = make_label(root, BAR_LABEL_X, BAR_TEXT_Y, BAR_LABEL_W,
-                           COLOR_TEXT);
+    /* 标签在裁剪容器里横向滚动：文字再长也不会压到时间或桌宠底板 */
+    bar_clip = make_plain(root, BAR_LABEL_X, BAR_TEXT_Y, BAR_LABEL_W,
+                          noto_24.line_height);
+    bar_label = lv_label_create(bar_clip);
+    lv_obj_set_pos(bar_label, 0, 0);
+    lv_obj_set_width(bar_label, LV_SIZE_CONTENT);
+    lv_obj_set_height(bar_label, noto_24.line_height);
     lv_obj_set_style_text_align(bar_label, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
-    /* 标签长度由主机决定，超宽时截断成省略号，绝不能折行压到桌宠底板上 */
-    lv_label_set_long_mode(bar_label, LV_LABEL_LONG_DOT);
-    lv_label_set_text(bar_label, "--");
+    lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
+                                LV_PART_MAIN);
+    lv_label_set_long_mode(bar_label, LV_LABEL_LONG_MODE_CLIP);
+    snprintf(s_bar_text, sizeof(s_bar_text), "%s", "--");
+    marquee_restart();
 
     /* 时间只有数字，用内置字体即可，不占主机下发的字形缓存 */
     time_label = make_label(root, TIME_LABEL_X, BAR_TEXT_Y, TIME_LABEL_W,
@@ -912,6 +986,13 @@ void pet_ui_set_offset(int dx, int dy)
     lv_obj_invalidate(lv_screen_active());
 }
 
+void pet_ui_set_drift(int dx, int dy)
+{
+    /* 底板与顶栏不动：桌宠在底板内滑动，四张状态卡在底板下方的留白里滑动 */
+    lv_obj_set_pos(pet_box, PET_UI_PET_X + dx, PET_UI_PET_Y + dy);
+    lv_obj_set_pos(grid_box, PET_UI_GRID_X + dx, PET_UI_GRID_Y + dy);
+}
+
 void pet_ui_set_font(const lv_font_t *font)
 {
     if (!font) {
@@ -919,8 +1000,10 @@ void pet_ui_set_font(const lv_font_t *font)
     }
     s_font = font;
     lv_obj_set_style_text_font(bar_label, font, LV_PART_MAIN);
-    /* 省略号模式只有在高度放不下第二行时才生效，所以要把高度钉成一行 */
+    /* 标签只显示一行，裁剪容器与标签都钉成一行高，滚动时不会压到桌宠底板 */
     lv_obj_set_height(bar_label, font->line_height);
+    lv_obj_set_height(bar_clip, font->line_height);
+    marquee_restart();
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_set_style_text_font(col_title[i], font, LV_PART_MAIN);
         place_baseline(col_title[i], GRID_TITLE_BASELINE);
@@ -929,7 +1012,8 @@ void pet_ui_set_font(const lv_font_t *font)
 
 void pet_ui_invalidate_text(void)
 {
-    lv_obj_invalidate(bar_label);
+    /* 字形到货后字宽会变，跑马灯的滚动距离要跟着重算 */
+    marquee_restart();
     for (int i = 0; i < COL_COUNT; i++) {
         lv_obj_invalidate(col_title[i]);
     }
@@ -954,19 +1038,25 @@ size_t pet_ui_fixed_codepoints(uint32_t *out, size_t max)
 void pet_ui_set_status(const pet_status_t *st)
 {
     char buf[32];
+    char text[PET_UI_LABEL_MAX];
     lv_color_t state_color;
 
     s_host_connected = st->connected;
     if (st->connected) {
         state_color = action_color(st->action);
-        lv_label_set_text(bar_label, st->label);
+        snprintf(text, sizeof(text), "%s", st->label);
         lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_TEXT),
                                     LV_PART_MAIN);
     } else {
         state_color = lv_color_hex(COLOR_SECONDARY);
-        lv_label_set_text(bar_label, kDisconnected);
+        snprintf(text, sizeof(text), "%s", kDisconnected);
         lv_obj_set_style_text_color(bar_label, lv_color_hex(COLOR_SECONDARY),
                                     LV_PART_MAIN);
+    }
+    /* 只有文字变了才重算滚动距离：状态帧可能每秒都来，每次都重置的话标签会一直跳回起点 */
+    if (strcmp(text, s_bar_text) != 0) {
+        snprintf(s_bar_text, sizeof(s_bar_text), "%s", text);
+        marquee_restart();
     }
 
     lv_obj_set_style_bg_color(state_bar, state_color, LV_PART_MAIN);

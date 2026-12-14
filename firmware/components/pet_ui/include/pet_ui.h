@@ -15,17 +15,22 @@
 #define PET_UI_FRAME_W 192
 #define PET_UI_FRAME_H 208
 
-/* 屏上显示尺寸：源帧 1.5 倍，绘制时由 LVGL 缩放，不额外占用 SRAM */
-#define PET_UI_PET_SCALE 384 /* 256 = 1.0x */
-#define PET_UI_PET_W 288
-#define PET_UI_PET_H 312
-#define PET_UI_PET_X 96
-#define PET_UI_PET_Y 56
+/* 屏上显示尺寸：源帧 1.375 倍，绘制时由 LVGL 缩放，不额外占用 SRAM。
+   留出 ±PET_UI_DRIFT_RANGE 的位移余量，且上下左右都不压到顶栏与状态卡 */
+#define PET_UI_PET_SCALE 352 /* 256 = 1.0x */
+#define PET_UI_PET_W 264
+#define PET_UI_PET_H 286
+#define PET_UI_PET_X 108
+#define PET_UI_PET_Y 69
 
-#define PET_UI_GRID_Y 376
-#define PET_UI_GRID_H 104
-#define PET_UI_COL_W 120
+#define PET_UI_GRID_X 16
+#define PET_UI_GRID_Y 388
+#define PET_UI_GRID_H 83
+#define PET_UI_COL_W 112
 #define PET_UI_CARD_INSET 6
+
+/* 方向位移的最大幅度：pet_guard 每 30s 换一个方向，界面必须留出这么多余量 */
+#define PET_UI_DRIFT_RANGE 16
 
 #define PET_UI_LABEL_MAX 40
 
@@ -99,6 +104,9 @@ void pet_ui_set_status(const pet_status_t *st);
 
 /* 防烧屏像素位移：整个界面平移 (dx, dy) 像素并整屏重绘 */
 void pet_ui_set_offset(int dx, int dy);
+
+/* 防烧屏方向位移：桌宠与四张状态卡一起平移 (dx, dy) 像素，底板与顶栏不动 */
+void pet_ui_set_drift(int dx, int dy);
 
 /* 顶栏与计数标题用该字体（主机下发字形）；传 NULL 保持默认字体 */
 void pet_ui_set_font(const lv_font_t *font);

@@ -8,6 +8,11 @@
 #define PET_GUARD_SHIFT_STEPS 5
 #define PET_GUARD_SHIFT_RANGE 2 /* 位移范围 -2..+2 px */
 
+/* 方向位移：每 30s 换一个方向段（上下 → 下上 → 左右 → 右左），段内一次往返 */
+#define PET_GUARD_DRIFT_INTERVAL_MS 30000
+#define PET_GUARD_DRIFT_RANGE 16
+#define PET_GUARD_DRIFT_DIRS 4
+
 /* 空闲（主机在线但没有新状态） */
 #define PET_GUARD_IDLE_DIM_MS 300000  /* 5min 降亮 */
 #define PET_GUARD_IDLE_OFF_MS 1800000 /* 30min 熄屏 */
@@ -30,6 +35,8 @@ typedef struct {
     void (*set_display_on)(bool on);
     /* 整个界面平移 (dx, dy) 像素并做一次全屏重绘 */
     void (*set_offset)(int dx, int dy);
+    /* 桌宠与状态卡平移 (dx, dy) 像素，方向按 PET_GUARD_DRIFT_INTERVAL_MS 轮换 */
+    void (*set_drift)(int dx, int dy);
 } pet_guard_ops_t;
 
 #ifdef __cplusplus

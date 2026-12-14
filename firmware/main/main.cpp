@@ -192,6 +192,14 @@ static void guard_set_offset(int dx, int dy)
     }
 }
 
+static void guard_set_drift(int dx, int dy)
+{
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_set_drift(dx, dy);
+        Lvgl_unlock();
+    }
+}
+
 static void apply_rotation(int rot)
 {
     user_display->Set_Rotation(rot);
@@ -202,6 +210,7 @@ static const pet_guard_ops_t kGuardOps = {
     guard_set_brightness,
     guard_set_display_on,
     guard_set_offset,
+    guard_set_drift,
 };
 
 static const char *guard_level_name(pet_guard_level_t level)
