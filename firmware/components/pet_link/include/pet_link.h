@@ -12,6 +12,8 @@ typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
 typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
 typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
 typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
+typedef void (*pet_link_notify_cb_t)(const pet_notify_t *notify);
+typedef void (*pet_link_typing_cb_t)(uint8_t cps);
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +27,12 @@ void pet_link_set_svc_cb(pet_link_svc_cb_t cb);
 
 /* 主机回 skin.fail：它推不了设备请求的皮肤（没有镜像或正在忙） */
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb);
+
+/* 主机推送一次性事件提醒气泡 */
+void pet_link_set_notify_cb(pet_link_notify_cb_t cb);
+
+/* 主机推送打字速率（每秒按键数 0..30） */
+void pet_link_set_typing_cb(pet_link_typing_cb_t cb);
 
 void pet_link_poll(uint32_t timeout_ms);
 bool pet_link_send(const char *json_line);

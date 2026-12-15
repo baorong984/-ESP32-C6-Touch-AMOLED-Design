@@ -8,10 +8,9 @@
 #define PET_GUARD_SHIFT_STEPS 5
 #define PET_GUARD_SHIFT_RANGE 2 /* 位移范围 -2..+2 px */
 
-/* 方向位移：每 30s 换一个方向段（上下 → 下上 → 左右 → 右左），段内一次往返 */
-#define PET_GUARD_DRIFT_INTERVAL_MS 30000
-#define PET_GUARD_DRIFT_RANGE 16
-#define PET_GUARD_DRIFT_DIRS 4
+/* 布局轮换：每 60s 换一个布局（桌宠区与四张状态卡整体换位置），四个布局循环 */
+#define PET_GUARD_LAYOUT_INTERVAL_MS 60000
+#define PET_GUARD_LAYOUT_COUNT 4
 
 /* 空闲（主机在线但没有新状态） */
 #define PET_GUARD_IDLE_DIM_MS 300000  /* 5min 降亮 */
@@ -20,6 +19,10 @@
 /* 断连（超过 30s 没收到有效 state） */
 #define PET_GUARD_LINK_DIM_MS 30000  /* 30s 降亮 */
 #define PET_GUARD_LINK_OFF_MS 300000 /* 5min 熄屏 */
+
+/* 纯电池供电节能阈值（拔线模式） */
+#define PET_GUARD_BATT_DIM_MS 60000  /* 1min 降亮 */
+#define PET_GUARD_BATT_OFF_MS 180000 /* 3min 熄屏 */
 
 #define PET_GUARD_BRIGHTNESS_ACTIVE 100
 #define PET_GUARD_BRIGHTNESS_DIM 30
@@ -35,8 +38,8 @@ typedef struct {
     void (*set_display_on)(bool on);
     /* 整个界面平移 (dx, dy) 像素并做一次全屏重绘 */
     void (*set_offset)(int dx, int dy);
-    /* 桌宠与状态卡平移 (dx, dy) 像素，方向按 PET_GUARD_DRIFT_INTERVAL_MS 轮换 */
-    void (*set_drift)(int dx, int dy);
+    /* 切换布局：idx ∈ [0, PET_GUARD_LAYOUT_COUNT)，每 PET_GUARD_LAYOUT_INTERVAL_MS 轮换 */
+    void (*set_layout)(int idx);
 } pet_guard_ops_t;
 
 #ifdef __cplusplus
@@ -47,6 +50,9 @@ void pet_guard_init(const pet_guard_ops_t *ops);
 
 /* 状态变化 / 触摸 / 按键：重置空闲计时，必要时唤醒屏幕 */
 void pet_guard_activity(void);
+
+/* 切换纯电池节能模式（true 时按电池空闲阈值降亮/熄屏，优先按活动计时） */
+void pet_guard_set_battery_mode(bool on_battery);
 
 /* linked 表示最近 30s 内收到过有效 state；now_ms 单调递增 */
 void pet_guard_tick(int64_t now_ms, bool linked);

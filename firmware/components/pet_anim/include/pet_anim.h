@@ -11,11 +11,15 @@ extern "C" {
 #endif
 
 void pet_anim_init(pet_anim_frame_cb_t cb);
+/* 单缓冲读帧期间的互斥回调（防止 LVGL 渲染与 Flash 读帧并发踩缓冲） */
+void pet_anim_set_lock_cb(bool (*lock_cb)(void), void (*unlock_cb)(void));
 bool pet_anim_ready(void);
 void pet_anim_set_action(const char *name);
 /* 请求播放一次性动作，播完一轮自动回到当前基础动作；
    仅投递请求（name 需为常驻字符串），可在 LVGL 任务上下文调用 */
 void pet_anim_play_temp(const char *name);
+/* 临时覆盖动画帧率（0 表示恢复图集默认 fps），用于打字手速联动 */
+void pet_anim_set_fps_override(uint16_t fps);
 void pet_anim_tick(void);
 
 #ifdef __cplusplus

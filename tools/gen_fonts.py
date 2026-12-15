@@ -29,10 +29,22 @@ DEFAULT_CONV = r"D:\Project\0-tools\lv-font-conv\node_modules\lv_font_conv\lv_fo
 DEFAULT_OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
                            "firmware", "components", "pet_font")
 
+# 设备固定界面中文（编进 Flash，0 SRAM，不占主机 32 字动态缓存）
+UI_CN_CHARS = "".join(sorted(set(
+    "设置亮度息屏同步换肤旋转静音番茄手势"
+    "皮肤返回未连接推送中已切换无此可用"
+    "专注休息钟离线开始暂停重置工作准备就绪计时"
+    "下右上左声音开关高摇一摇电池模式供电低极正在完成结束"
+    "异常进行待操作"
+    "·！："
+)))
+
 FONTS = [
-    ("noto_24", 24, "0x20-0x7E"),
-    ("noto_32", 32, "0x30-0x39"),
-    ("noto_48", 48, "0x30-0x39"),
+    ("noto_24", 24, "0x20-0x7E", None),
+    ("noto_32", 32, "0x30-0x39", None),
+    ("noto_48", 48, "0x30-0x39", None),
+    ("noto_ui_16", 16, "0x20-0x7E", UI_CN_CHARS),
+    ("noto_ui_24", 24, "0x20-0x7E", UI_CN_CHARS),
 ]
 
 
@@ -70,14 +82,17 @@ def main():
         instancer.instantiateVariableFont(TTFont(args.src),
                                           {"wght": args.weight}).save(static)
 
-        for name, size, symbols in FONTS:
+        for name, size, rng, extra in FONTS:
             dst = os.path.join(out_dir, name + ".c")
             # 区间要用 -r；--symbols 是字面字符列表，写区间会被当成字符逐个提取
-            subprocess.run(["node", args.conv, "--font", static, "--size",
-                            str(size), "--bpp", "4", "--format", "lvgl",
-                            "--no-compress", "--lv-include", "lvgl.h",
-                            "-r", symbols, "-o", dst],
-                           check=True)
+            cmd = ["node", args.conv, "--font", static, "--size",
+                   str(size), "--bpp", "4", "--format", "lvgl",
+                   "--no-compress", "--lv-include", "lvgl.h",
+                   "-r", rng]
+            if extra:
+                cmd += ["--symbols", extra]
+            cmd += ["-o", dst]
+            subprocess.run(cmd, check=True)
             print("wrote %s (%d bytes)" % (dst, os.path.getsize(dst)))
 
     note = os.path.join(out_dir, "NOTO-ATTRIBUTION.txt")

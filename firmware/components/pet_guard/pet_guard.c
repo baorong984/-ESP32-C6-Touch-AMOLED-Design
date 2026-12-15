@@ -8,13 +8,12 @@ static int64_t s_link_lost_ms;
 static int64_t s_last_shift_ms;
 static int64_t s_last_tick_ms;
 static int64_t s_on_ms;
-static int64_t s_drift_start_ms;
+static int64_t s_layout_start_ms;
 static uint8_t s_shift_index;
-static uint8_t s_drift_dir;
-static int s_drift_dx;
-static int s_drift_dy;
+static uint8_t s_layout_index;
 static bool s_started;
 static bool s_was_linked = true;
+static bool s_on_battery;
 static volatile bool s_activity_pending; /* 可能来自 LVGL 任务 */
 
 static void apply_level(pet_guard_level_t level)
@@ -55,16 +54,20 @@ void pet_guard_init(const pet_guard_ops_t *ops)
     s_last_shift_ms = 0;
     s_last_tick_ms = 0;
     s_on_ms = 0;
-    s_drift_start_ms = 0;
+    s_layout_start_ms = 0;
     s_shift_index = 0;
-    s_drift_dir = 0;
-    s_drift_dx = 0;
-    s_drift_dy = 0;
+    s_layout_index = 0;
     s_started = false;
     s_was_linked = true;
+    s_on_battery = false;
     s_activity_pending = false;
 
     apply_level(PET_GUARD_ACTIVE);
+}
+
+void pet_guard_set_battery_mode(bool on_battery)
+{
+    s_on_battery = on_battery;
 }
 
 void pet_guard_activity(void)
@@ -83,7 +86,7 @@ void pet_guard_tick(int64_t now_ms, bool linked)
         s_last_activity_ms = now_ms;
         s_last_shift_ms = now_ms;
         s_last_tick_ms = now_ms;
-        s_drift_start_ms = now_ms;
+        s_layout_start_ms = now_ms;
         s_was_linked = linked;
         if (!linked) {
             s_link_lost_ms = now_ms;
@@ -109,10 +112,15 @@ void pet_guard_tick(int64_t now_ms, bool linked)
     }
     s_last_tick_ms = now_ms;
 
-    dim_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_DIM_MS
-                    : s_link_lost_ms + PET_GUARD_LINK_DIM_MS;
-    off_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_OFF_MS
-                    : s_link_lost_ms + PET_GUARD_LINK_OFF_MS;
+    if (s_on_battery) {
+        dim_at = s_last_activity_ms + PET_GUARD_BATT_DIM_MS;
+        off_at = s_last_activity_ms + PET_GUARD_BATT_OFF_MS;
+    } else {
+        dim_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_DIM_MS
+                        : s_link_lost_ms + PET_GUARD_LINK_DIM_MS;
+        off_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_OFF_MS
+                        : s_link_lost_ms + PET_GUARD_LINK_OFF_MS;
+    }
 
     level = PET_GUARD_ACTIVE;
     if (now_ms >= off_at) {
@@ -137,38 +145,17 @@ void pet_guard_tick(int64_t now_ms, bool linked)
         }
     }
 
-    /* 方向位移：段内先走到端点再原路返回，30s 换下一个方向 */
-    if (s_level != PET_GUARD_OFF) {
-        const int64_t half = PET_GUARD_DRIFT_INTERVAL_MS / 2;
-        int64_t elapsed = now_ms - s_drift_start_ms;
-        int64_t off;
-        int delta;
-        int dx = 0;
-        int dy = 0;
+    /* 布局轮换：每分钟换一个布局，四个布局循环 */
+    if (s_level != PET_GUARD_OFF &&
+        now_ms - s_layout_start_ms >= PET_GUARD_LAYOUT_INTERVAL_MS) {
+        int64_t segs = (now_ms - s_layout_start_ms) /
+                       PET_GUARD_LAYOUT_INTERVAL_MS;
 
-        if (elapsed >= PET_GUARD_DRIFT_INTERVAL_MS) {
-            int64_t segs = elapsed / PET_GUARD_DRIFT_INTERVAL_MS;
-
-            s_drift_start_ms += segs * PET_GUARD_DRIFT_INTERVAL_MS;
-            s_drift_dir = (uint8_t)((s_drift_dir + segs) % PET_GUARD_DRIFT_DIRS);
-            elapsed = now_ms - s_drift_start_ms;
-        }
-
-        off = elapsed < half ? elapsed : PET_GUARD_DRIFT_INTERVAL_MS - elapsed;
-        delta = (int)((off * PET_GUARD_DRIFT_RANGE) / half);
-        switch (s_drift_dir) {
-        case 0: dy = -delta; break; /* 上下 */
-        case 1: dy = delta; break;  /* 下上 */
-        case 2: dx = -delta; break; /* 左右 */
-        default: dx = delta; break; /* 右左 */
-        }
-
-        if (dx != s_drift_dx || dy != s_drift_dy) {
-            s_drift_dx = dx;
-            s_drift_dy = dy;
-            if (s_ops.set_drift) {
-                s_ops.set_drift(dx, dy);
-            }
+        s_layout_start_ms += segs * PET_GUARD_LAYOUT_INTERVAL_MS;
+        s_layout_index = (uint8_t)((s_layout_index + segs) %
+                                   PET_GUARD_LAYOUT_COUNT);
+        if (s_ops.set_layout) {
+            s_ops.set_layout(s_layout_index);
         }
     }
 }

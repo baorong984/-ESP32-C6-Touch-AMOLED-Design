@@ -26,6 +26,12 @@
 // BOOT 键（低电平有效，内部上拉）。PWR 键走 AXP2101 PEK，不占 GPIO。
 #define BSP_BUTTON_BOOT         (GPIO_NUM_9)
 
+// I2S 音频（ES8311 DAC，仅 TX 单工；无独立 PA 脚）
+#define BSP_I2S_MCLK            (GPIO_NUM_19)
+#define BSP_I2S_BCLK            (GPIO_NUM_20)
+#define BSP_I2S_WS              (GPIO_NUM_22)
+#define BSP_I2S_DOUT            (GPIO_NUM_23)
+
 // SD 卡与屏幕 QSPI 共用 GPIO0/1/2，屏幕点亮期间不可用，本工程不使用。
 #define BSP_SD_MOSI             (GPIO_NUM_1)
 #define BSP_SD_MISO             (GPIO_NUM_2)

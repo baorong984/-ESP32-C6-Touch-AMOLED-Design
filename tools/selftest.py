@@ -258,6 +258,28 @@ def test_skin_fail():
     check(link.wait_for({"err"}, timeout=0.3) is None, "skin.fail 不触发 err")
 
 
+def test_notify():
+    print("场景：事件提醒气泡")
+    dev, transport, link = new_link()
+    link.send_json({"v": ps.PROTO, "type": "notify", "level": "warn",
+                    "title": "Agent", "body": "Need approval",
+                    "ttl": 10, "sound": True})
+    check(dev.last_notify and dev.last_notify["level"] == "warn"
+          and dev.last_notify["body"] == "Need approval",
+          "notify 被设备接受并记录")
+    check(link.wait_for({"err"}, timeout=0.3) is None, "notify 不触发 err")
+
+
+def test_typing():
+    print("场景：打字状态互动")
+    dev, transport, link = new_link()
+    link.send_json({"v": ps.PROTO, "type": "typing", "cps": 8})
+    check(dev.last_typing_cps == 8, "typing(cps=8) 被设备接受并记录")
+    link.send_json({"v": ps.PROTO, "type": "typing", "cps": 99})
+    check(dev.last_typing_cps == 30, "typing 超上限被截断到 30")
+    check(link.wait_for({"err"}, timeout=0.3) is None, "typing 不触发 err")
+
+
 def main():
     test_handshake()
     test_atlas_upload()
@@ -266,6 +288,8 @@ def main():
     test_state_and_glyphs()
     test_long_lines()
     test_skin_fail()
+    test_notify()
+    test_typing()
     test_malformed()
 
     print("\n失败 %d 项" % len(FAILS))

@@ -30,14 +30,23 @@ static const char *TAG = "qmi8658";
 
 /* 摇动判定：|合成加速度 - 重力基线| 超过该值（mg） */
 #define SHAKE_DELTA_MG 700
-/* 冷却期（ms），防一次摇晃连报多次 */
+/* 轻敲唤醒判定：息屏静止后出现 220..700mg 短冲击 */
+#define TAP_DELTA_MG 220
+/* 冷却期（ms） */
 #define SHAKE_COOLDOWN_MS 1500
+#define WAKE_COOLDOWN_MS 1200
 
 static I2cMasterBus *s_bus;
 static i2c_master_dev_handle_t s_dev;
 static bool s_ready;
 static float s_grav_mg = 1000.0f; /* 重力基线，慢速跟踪安装姿态 */
 static TickType_t s_cooldown_until;
+static TickType_t s_wake_cooldown_until;
+static bool s_face_down;
+static uint8_t s_face_down_cnt;
+static uint8_t s_face_up_cnt;
+static uint8_t s_still_cnt;
+static bool s_was_flat;
 
 static int qmi_write_reg(uint8_t reg, uint8_t val)
 {
@@ -126,27 +135,103 @@ bool qmi8658_accel_mg(int16_t *x, int16_t *y, int16_t *z)
     return true;
 }
 
+bool qmi8658_is_face_down(void)
+{
+    return s_face_down;
+}
+
+qmi_gesture_t qmi8658_poll_gesture(bool screen_off)
+{
+    int16_t rx, ry, rz;
+
+    if (!read_raw(&rx, &ry, &rz)) {
+        return QMI_GESTURE_NONE;
+    }
+
+    float ax = rx * 1000.0f / ACC_LSB_PER_G;
+    float ay = ry * 1000.0f / ACC_LSB_PER_G;
+    float az = rz * 1000.0f / ACC_LSB_PER_G;
+    float mag = sqrtf(ax * ax + ay * ay + az * az);
+    float delta = mag - s_grav_mg;
+    float adelta = fabsf(delta);
+    TickType_t now = xTaskGetTickCount();
+
+    /* 1. 摇一摇（最高优先级） */
+    if (adelta > SHAKE_DELTA_MG) {
+        s_still_cnt = 0;
+        if (now >= s_cooldown_until) {
+            s_cooldown_until = now + pdMS_TO_TICKS(SHAKE_COOLDOWN_MS);
+            ESP_LOGI(TAG, "shake: mag=%.0fmg base=%.0fmg", mag, s_grav_mg);
+            return QMI_GESTURE_SHAKE;
+        }
+        return QMI_GESTURE_NONE;
+    }
+
+    /* 2. 息屏态轻敲桌面唤醒（需先前静止 >=0.5s，避免刚放桌上误触发） */
+    if (screen_off && !s_face_down && adelta > TAP_DELTA_MG) {
+        if (s_still_cnt >= 10 && now >= s_wake_cooldown_until) {
+            s_still_cnt = 0;
+            s_wake_cooldown_until = now + pdMS_TO_TICKS(WAKE_COOLDOWN_MS);
+            ESP_LOGI(TAG, "tap wake: delta=%.0fmg", adelta);
+            return QMI_GESTURE_TAP;
+        }
+        s_still_cnt = 0;
+        return QMI_GESTURE_NONE;
+    }
+
+    /* 静止/微动时 1/16 慢速跟踪重力基线 */
+    s_grav_mg += delta / 16.0f;
+    if (adelta < 80.0f && s_still_cnt < 100) {
+        s_still_cnt++;
+    }
+
+    /* 3. 翻转盖屏息屏 / 翻回亮屏（基于 Z 轴重力分量，50ms × 24 ≈ 1.2s） */
+    if (!s_face_down) {
+        if (az < -750.0f) {
+            if (++s_face_down_cnt >= 24) {
+                s_face_down = true;
+                s_face_down_cnt = 0;
+                s_face_up_cnt = 0;
+                ESP_LOGI(TAG, "flip down (az=%.0fmg)", az);
+                return QMI_GESTURE_FLIP_DOWN;
+            }
+        } else {
+            s_face_down_cnt = 0;
+        }
+    } else {
+        if (az > -300.0f) {
+            if (++s_face_up_cnt >= 6) {
+                s_face_down = false;
+                s_face_up_cnt = 0;
+                s_face_down_cnt = 0;
+                ESP_LOGI(TAG, "flip up (az=%.0fmg)", az);
+                return QMI_GESTURE_FLIP_UP;
+            }
+        } else {
+            s_face_up_cnt = 0;
+        }
+        return QMI_GESTURE_NONE;
+    }
+
+    /* 4. 息屏态拿起唤醒：曾平放朝上（az > 800mg），随后抬起倾角变化（0 < az < 550mg） */
+    if (screen_off) {
+        if (az > 800.0f) {
+            s_was_flat = true;
+        } else if (s_was_flat && az > 50.0f && az < 550.0f &&
+                   now >= s_wake_cooldown_until) {
+            s_was_flat = false;
+            s_wake_cooldown_until = now + pdMS_TO_TICKS(WAKE_COOLDOWN_MS);
+            ESP_LOGI(TAG, "raise wake (az=%.0fmg)", az);
+            return QMI_GESTURE_RAISE;
+        }
+    } else {
+        s_was_flat = (az > 800.0f);
+    }
+
+    return QMI_GESTURE_NONE;
+}
+
 bool qmi8658_shake_event(void)
 {
-    int16_t x, y, z;
-    float mag;
-
-    if (!read_raw(&x, &y, &z)) {
-        return false;
-    }
-    mag = sqrtf((float)x * x + (float)y * y + (float)z * z) * 1000.0f / ACC_LSB_PER_G;
-
-    float delta = mag - s_grav_mg;
-    if (fabsf(delta) > SHAKE_DELTA_MG) {
-        /* 摇动期间不更新基线，避免被甩动的数据带偏 */
-        if (xTaskGetTickCount() >= s_cooldown_until) {
-            s_cooldown_until = xTaskGetTickCount() + pdMS_TO_TICKS(SHAKE_COOLDOWN_MS);
-            ESP_LOGI(TAG, "shake: mag=%.0fmg base=%.0fmg", mag, s_grav_mg);
-            return true;
-        }
-        return false;
-    }
-    /* 静止/微动时 1/16 慢速跟踪重力方向变化（比如斜靠摆放） */
-    s_grav_mg += delta / 16.0f;
-    return false;
+    return qmi8658_poll_gesture(false) == QMI_GESTURE_SHAKE;
 }

@@ -98,6 +98,8 @@ class FakeDevice:
         self.last_svc = None
         self.panel = 0
         self.last_skin_fail = None
+        self.last_notify = None
+        self.last_typing_cps = 0
         self.events = []
         self.out = bytearray()
         self.clock = 0.0
@@ -218,6 +220,8 @@ class FakeDevice:
             "glyph.chunk": self._handle_glyph_chunk,
             "glyph.commit": self._handle_glyph_commit,
             "skin.fail": self._handle_skin_fail,
+            "notify": self._handle_notify,
+            "typing": self._handle_typing,
         }.get(kind)
         if handler:
             handler(root)
@@ -232,6 +236,21 @@ class FakeDevice:
     def _handle_skin_fail(self, root):
         pet = root.get("pet")
         self.last_skin_fail = pet if isinstance(pet, str) else ""
+
+    def _handle_notify(self, root):
+        title = root.get("title")
+        body = root.get("body")
+        self.last_notify = {
+            "level": root.get("level", "info"),
+            "title": title if isinstance(title, str) else "",
+            "body": body if isinstance(body, str) else "",
+            "ttl": _u16(root, "ttl") if "ttl" in root else 8,
+            "sound": root.get("sound") is not False,
+        }
+
+    def _handle_typing(self, root):
+        cps = _u16(root, "cps")
+        self.last_typing_cps = 30 if cps > 30 else cps
 
     @staticmethod
     def _pct(obj, key):

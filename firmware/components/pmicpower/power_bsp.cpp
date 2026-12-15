@@ -92,6 +92,10 @@ void Custom_PmicRegisterInit(void) {
     axp2101.setPrechargeCurr(XPOWERS_AXP2101_PRECHARGE_50MA);
     axp2101.setChargerConstantCurr(XPOWERS_AXP2101_CHG_CUR_500MA);
     axp2101.setChargerTerminationCurr(XPOWERS_AXP2101_CHG_ITERM_50MA);
+
+    /* 开启 PWR 键短按/长按中断，并清掉开机残留中断标志 */
+    axp2101.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
+    axp2101.clearIrqStatus();
 }
 
 void Axp2101_isChargingTask(void *arg) {
@@ -149,17 +153,38 @@ uint8_t Axp2101_GetBatteryPercent(void) {
     return 100;
 }
 
+uint16_t Axp2101_GetBattMv(void) {
+    return axp2101.getBattVoltage();
+}
+
 bool Axp2101_IsCharging(void) {
     return axp2101.isCharging();
 }
 
-bool Axp2101_PekShortPressed(void) {
+bool Axp2101_IsVbusIn(void) {
+    return axp2101.isVbusIn();
+}
+
+uint8_t Axp2101_PekEvent(void) {
     uint64_t st = axp2101.getIrqStatus();
+    if (st & XPOWERS_AXP2101_PKEY_LONG_IRQ) {
+        axp2101.clearIrqStatus();
+        return 2;
+    }
     if (st & XPOWERS_AXP2101_PKEY_SHORT_IRQ) {
         axp2101.clearIrqStatus();
-        return true;
+        return 1;
     }
-    return false;
+    return 0;
+}
+
+bool Axp2101_PekShortPressed(void) {
+    return Axp2101_PekEvent() == 1;
+}
+
+void Axp2101_Shutdown(void) {
+    ESP_LOGW(TAG, "AXP2101 hardware shutdown");
+    axp2101.shutdown();
 }
 
 void Axp2101_SetAldo2(uint8_t vol) {

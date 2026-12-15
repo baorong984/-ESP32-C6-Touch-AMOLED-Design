@@ -362,6 +362,9 @@ def main():
         os.path.dirname(os.path.abspath(__file__)), "skins"),
         help="pet_pack 产出的皮肤镜像目录，响应设备 skin.select")
     ap.add_argument("--skin", help="启动后立即推送指定皮肤，例如 qingli")
+    ap.add_argument("--notify", help="启动后发一条一次性事件提醒气泡，例如 'Need approval'")
+    ap.add_argument("--typing", type=int, default=0,
+                    help="启动后发一条打字手速测试（cps 1..30），例如 --typing 8")
     args = ap.parse_args()
 
     if args.fake:
@@ -396,6 +399,16 @@ def main():
     if args.skin:
         if not push_skin(link, args.skins, args.skin):
             raise SystemExit("皮肤推送失败: " + args.skin)
+
+    if args.notify:
+        link.send_json({"v": PROTO, "type": "notify", "level": "warn",
+                        "title": "Agent", "body": args.notify,
+                        "ttl": 10, "sound": True})
+        print("已发送 notify:", args.notify)
+
+    if args.typing > 0:
+        link.send_json({"v": PROTO, "type": "typing", "cps": args.typing})
+        print("已发送 typing: cps=%d" % args.typing)
 
     index = 0
     last = 0.0

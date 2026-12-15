@@ -15,8 +15,21 @@ class I2cMasterBus;
 bool qmi8658_init(I2cMasterBus *bus);
 bool qmi8658_ready(void);
 
-/* 需以约 50ms 周期调用：读加速度、跟踪重力基线，
- * 检测到摇动（偏离基线 >700mg）返回 true，自带 1.5s 冷却 */
+typedef enum {
+    QMI_GESTURE_NONE = 0,
+    QMI_GESTURE_SHAKE,     /* 摇一摇 */
+    QMI_GESTURE_FLIP_DOWN, /* 屏幕朝下扣放（持续 >1.2s） */
+    QMI_GESTURE_FLIP_UP,   /* 从扣放翻回正面 */
+    QMI_GESTURE_TAP,       /* 息屏态轻敲桌面唤醒 */
+    QMI_GESTURE_RAISE,     /* 息屏态拿起抬屏唤醒 */
+} qmi_gesture_t;
+
+/* 需以约 50ms 周期调用：统一轮询摇一摇 / 扣屏 / 轻敲 / 拿起手势。
+ * screen_off=true 时才检测轻敲和拿起唤醒，减少亮屏期误触发 */
+qmi_gesture_t qmi8658_poll_gesture(bool screen_off);
+bool qmi8658_is_face_down(void);
+
+/* 兼容旧接口：等价于 qmi8658_poll_gesture(false) == QMI_GESTURE_SHAKE */
 bool qmi8658_shake_event(void);
 
 /* 读一次三轴加速度（单位 mg，重力静止时合成模长约 1000）。

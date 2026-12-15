@@ -45,6 +45,8 @@ static pet_link_state_cb_t s_on_state;
 static pet_link_sys_cb_t s_on_sys;
 static pet_link_svc_cb_t s_on_svc;
 static pet_link_skin_fail_cb_t s_on_skin_fail;
+static pet_link_notify_cb_t s_on_notify;
+static pet_link_typing_cb_t s_on_typing;
 static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
 static int64_t s_last_sys_us = NEVER_US;
@@ -764,6 +766,65 @@ static void finish_chunk(void)
     send_ack(s_chunk.seq);
 }
 
+static void handle_notify(const cJSON *root)
+{
+    pet_notify_t n;
+    memset(&n, 0, sizeof(n));
+    n.level = PET_NOTIFY_INFO;
+    n.ttl_s = 8;
+    n.sound = true;
+
+    const cJSON *level = cJSON_GetObjectItemCaseSensitive(root, "level");
+    if (cJSON_IsString(level) && level->valuestring) {
+        if (strcmp(level->valuestring, "warn") == 0) {
+            n.level = PET_NOTIFY_WARN;
+        } else if (strcmp(level->valuestring, "error") == 0) {
+            n.level = PET_NOTIFY_ERROR;
+        } else if (strcmp(level->valuestring, "ok") == 0) {
+            n.level = PET_NOTIFY_OK;
+        }
+    }
+
+    const cJSON *title = cJSON_GetObjectItemCaseSensitive(root, "title");
+    if (cJSON_IsString(title) && title->valuestring) {
+        copy_str(n.title, sizeof(n.title), title->valuestring);
+    }
+
+    const cJSON *body = cJSON_GetObjectItemCaseSensitive(root, "body");
+    if (cJSON_IsString(body) && body->valuestring) {
+        copy_str(n.body, sizeof(n.body), body->valuestring);
+    }
+
+    if (!n.title[0] && !n.body[0]) {
+        return;
+    }
+
+    const cJSON *ttl = cJSON_GetObjectItemCaseSensitive(root, "ttl");
+    if (cJSON_IsNumber(ttl) && ttl->valuedouble >= 0 && ttl->valuedouble <= 600) {
+        n.ttl_s = (uint16_t)ttl->valuedouble;
+    }
+
+    const cJSON *sound = cJSON_GetObjectItemCaseSensitive(root, "sound");
+    if (cJSON_IsBool(sound)) {
+        n.sound = cJSON_IsTrue(sound);
+    }
+
+    if (s_on_notify) {
+        s_on_notify(&n);
+    }
+}
+
+static void handle_typing(const cJSON *root)
+{
+    uint16_t cps = json_u16(root, "cps");
+    if (cps > 30) {
+        cps = 30;
+    }
+    if (s_on_typing) {
+        s_on_typing((uint8_t)cps);
+    }
+}
+
 static void handle_line(void)
 {
     cJSON *root;
@@ -818,6 +879,10 @@ static void handle_line(void)
         handle_icon(root);
     } else if (type_str && strcmp(type_str, "skin.fail") == 0) {
         handle_skin_fail(root);
+    } else if (type_str && strcmp(type_str, "notify") == 0) {
+        handle_notify(root);
+    } else if (type_str && strcmp(type_str, "typing") == 0) {
+        handle_typing(root);
     } else if (type_str && strcmp(type_str, "ping") == 0) {
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
@@ -905,6 +970,16 @@ void pet_link_set_svc_cb(pet_link_svc_cb_t cb)
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb)
 {
     s_on_skin_fail = cb;
+}
+
+void pet_link_set_notify_cb(pet_link_notify_cb_t cb)
+{
+    s_on_notify = cb;
+}
+
+void pet_link_set_typing_cb(pet_link_typing_cb_t cb)
+{
+    s_on_typing = cb;
 }
 
 void pet_link_poll(uint32_t timeout_ms)

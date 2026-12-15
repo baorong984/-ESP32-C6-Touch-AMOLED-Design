@@ -11,16 +11,30 @@ static const char *TAG = "pet_anim";
 #define FRAME_BYTES ((size_t)FRAME_W * FRAME_H * 2)
 #define DEFAULT_FPS 8
 
-static uint8_t s_buf[2][FRAME_BYTES];
-static uint8_t s_front;
+/* 单帧缓冲（78KB）：读 Flash 时通过 lock 回调与 LVGL 互斥，省下 78KB SRAM */
+static uint8_t s_buf[FRAME_BYTES];
+static bool (*s_lock_cb)(void);
+static void (*s_unlock_cb)(void);
 static const pet_atlas_action_t *s_action;
 static const pet_atlas_action_t *s_base;
 static const char *s_temp_req;
 static bool s_temp;
 static pet_anim_frame_cb_t s_cb;
 static uint16_t s_frame_idx;
+static uint16_t s_fps_override;
 static int64_t s_next_due_us;
 static bool s_ready;
+
+void pet_anim_set_fps_override(uint16_t fps)
+{
+    s_fps_override = fps;
+}
+
+void pet_anim_set_lock_cb(bool (*lock_cb)(void), void (*unlock_cb)(void))
+{
+    s_lock_cb = lock_cb;
+    s_unlock_cb = unlock_cb;
+}
 
 void pet_anim_init(pet_anim_frame_cb_t cb)
 {
@@ -33,7 +47,6 @@ void pet_anim_init(pet_anim_frame_cb_t cb)
     s_temp = false;
     s_frame_idx = 0;
     s_next_due_us = 0;
-    s_front = 0;
     s_ready = false;
 
     if (!m) {
@@ -116,15 +129,20 @@ void pet_anim_tick(void)
     }
 
     uint16_t index = (uint16_t)(s_action->first + s_frame_idx);
-    uint8_t back = s_front ^ 1;
 
-    if (pet_atlas_read_frame(index, s_buf[back], FRAME_BYTES) != ESP_OK) {
+    if (s_lock_cb && !s_lock_cb()) {
+        return;
+    }
+    esp_err_t err = pet_atlas_read_frame(index, s_buf, FRAME_BYTES);
+    if (s_unlock_cb) {
+        s_unlock_cb();
+    }
+    if (err != ESP_OK) {
         ESP_LOGE(TAG, "failed to read frame %u", index);
         s_ready = false;
         return;
     }
 
-    s_front = back;
     uint16_t next = (uint16_t)(s_frame_idx + 1);
     if (next >= s_action->count) {
         if (s_temp) {
@@ -136,10 +154,11 @@ void pet_anim_tick(void)
     }
     s_frame_idx = next;
 
-    uint32_t fps = s_action->fps ? s_action->fps : DEFAULT_FPS;
+    uint32_t fps = s_fps_override ? s_fps_override
+                                  : (s_action->fps ? s_action->fps : DEFAULT_FPS);
     s_next_due_us = now + (int64_t)(1000000 / fps);
 
     if (s_cb) {
-        s_cb(s_buf[s_front]);
+        s_cb(s_buf);
     }
 }

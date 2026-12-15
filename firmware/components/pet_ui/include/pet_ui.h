@@ -15,27 +15,22 @@
 #define PET_UI_FRAME_W 192
 #define PET_UI_FRAME_H 208
 
-/* 屏上显示尺寸：源帧 1.375 倍，绘制时由 LVGL 缩放，不额外占用 SRAM。
-   留出 ±PET_UI_DRIFT_RANGE 的位移余量，且上下左右都不压到顶栏与状态卡 */
-#define PET_UI_PET_SCALE 352 /* 256 = 1.0x */
-#define PET_UI_PET_W 264
-#define PET_UI_PET_H 286
-#define PET_UI_PET_X 108
-#define PET_UI_PET_Y 69
+/* 布局轮换（防烧屏）：桌宠区与四张状态卡整体换位置，四个布局循环 */
+#define PET_UI_LAYOUT_COUNT 4
 
-#define PET_UI_GRID_X 16
-#define PET_UI_GRID_Y 388
-#define PET_UI_GRID_H 83
-#define PET_UI_COL_W 112
-#define PET_UI_CARD_INSET 6
-
-/* 方向位移的最大幅度：pet_guard 每 30s 换一个方向，界面必须留出这么多余量 */
-#define PET_UI_DRIFT_RANGE 16
+typedef struct {
+    int16_t stage_x, stage_y, stage_w, stage_h; /* 桌宠底板 */
+    int16_t pet_x, pet_y, pet_w, pet_h;         /* 桌宠显示区，点击命中区同尺寸 */
+    uint16_t pet_scale;                         /* 256 = 1.0x */
+    int16_t grid_x, grid_y, grid_w, grid_h;     /* 四张卡片整体 */
+    int16_t card_w, card_h, card_gap;           /* 单张卡片与间距 */
+    bool cards_vertical;                        /* true：四张卡片从上到下排 */
+} pet_ui_layout_t;
 
 #define PET_UI_LABEL_MAX 40
 
-/* 面板数：0 宠物与会话、1 桥接机资源、2 服务状态 */
-#define PET_UI_PANEL_COUNT 3
+/* 面板数：0 宠物与会话、1 桥接机资源、2 服务状态、3 时钟与番茄钟 */
+#define PET_UI_PANEL_COUNT 4
 
 /* 服务格子：3×3 九宫格，最多 9 个 */
 #define PET_UI_SVC_MAX 9
@@ -94,6 +89,31 @@ typedef struct {
     pet_svc_item_t items[PET_UI_SVC_MAX];
 } pet_svc_t;
 
+typedef enum {
+    PET_NOTIFY_INFO = 0,
+    PET_NOTIFY_WARN,
+    PET_NOTIFY_ERROR,
+    PET_NOTIFY_OK,
+} pet_notify_level_t;
+
+typedef struct {
+    uint8_t level;    /* pet_notify_level_t */
+    char title[32];
+    char body[64];
+    uint16_t ttl_s;   /* 自动消失秒数；0 表示需点击消除 */
+    bool sound;
+} pet_notify_t;
+
+/* 面板 3：时钟与番茄钟状态快照 */
+typedef struct {
+    bool pomo_running;
+    bool pomo_break;       /* false=专注 true=休息 */
+    uint16_t remain_sec;   /* 当前倒计时剩余秒数 */
+    uint16_t total_sec;    /* 当前阶段总秒数 */
+    uint16_t rounds_done;  /* 已完成番茄轮数 */
+    bool offline;          /* true=离线/电池独立模式 */
+} pet_pomo_t;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -105,8 +125,9 @@ void pet_ui_set_status(const pet_status_t *st);
 /* 防烧屏像素位移：整个界面平移 (dx, dy) 像素并整屏重绘 */
 void pet_ui_set_offset(int dx, int dy);
 
-/* 防烧屏方向位移：桌宠与四张状态卡一起平移 (dx, dy) 像素，底板与顶栏不动 */
-void pet_ui_set_drift(int dx, int dy);
+/* 防烧屏布局轮换：桌宠区与四张状态卡整体换位置，idx 越界自动回绕 */
+void pet_ui_set_layout(int idx);
+const pet_ui_layout_t *pet_ui_layout(void);
 
 /* 顶栏与计数标题用该字体（主机下发字形）；传 NULL 保持默认字体 */
 void pet_ui_set_font(const lv_font_t *font);
@@ -146,6 +167,12 @@ enum {
     PET_UI_ACT_WAKE,
     PET_UI_ACT_ROTATE,
     PET_UI_ACT_PANEL_NEXT,
+    PET_UI_ACT_MUTE,
+    PET_UI_ACT_POMO,
+    PET_UI_ACT_IMU_TOGGLE,
+    PET_UI_ACT_POMO_TOGGLE, /* 面板 3：开始/暂停番茄钟 */
+    PET_UI_ACT_POMO_RESET,  /* 面板 3：重置番茄钟 */
+    PET_UI_ACT_POMO_MODE,   /* 面板 3：切换专注/休息 */
 };
 
 /* 磁贴点击回调（LVGL 任务上下文），act 取上面 PET_UI_ACT_* */
@@ -162,8 +189,21 @@ void pet_ui_set_panel_cb(void (*cb)(int idx));
 void pet_ui_set_sys(const pet_sys_t *sys);
 void pet_ui_set_svc(const pet_svc_t *svc);
 
-/* 自动旋转开关的磁贴配色（面板首次下拉前调用只记状态，不会崩） */
+/* 自动旋转 / 声音（三档+静音） / IMU 手势开关的磁贴配色 */
 void pet_ui_set_rotate_state(bool on);
+void pet_ui_set_mute_state(bool muted);
+void pet_ui_set_sound_state(bool muted, uint8_t vol);
+void pet_ui_set_imu_state(bool on);
+
+/* 事件提醒气泡（按需创建、点击或超时自动销毁，零常驻 LVGL 内存） */
+void pet_ui_show_notify(const pet_notify_t *n);
+void pet_ui_dismiss_notify(void);
+
+/* 面板 3：时钟与番茄钟数据更新 */
+void pet_ui_set_pomo(const pet_pomo_t *pomo);
+
+/* 直接展开/收起下拉九宫格面板（供预览器或快捷入口使用） */
+void pet_ui_set_shade_open(bool open);
 
 /* 整屏重绘：面板方向/镜像变化后调用，把所有像素按新方向重写一遍 */
 void pet_ui_redraw_all(void);
