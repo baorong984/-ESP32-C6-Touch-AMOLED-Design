@@ -11,6 +11,7 @@
 typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
 typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
 typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
+typedef void (*pet_link_model_cb_t)(const pet_model_t *model);
 typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
 typedef void (*pet_link_notify_cb_t)(const pet_notify_t *notify);
 typedef void (*pet_link_typing_cb_t)(uint8_t cps);
@@ -24,6 +25,7 @@ void pet_link_init(pet_link_state_cb_t on_state);
 /* 面板 1/2 数据回调；主机按当前面板按需推送，没推的面板不会回调 */
 void pet_link_set_sys_cb(pet_link_sys_cb_t cb);
 void pet_link_set_svc_cb(pet_link_svc_cb_t cb);
+void pet_link_set_model_cb(pet_link_model_cb_t cb);
 
 /* 主机回 skin.fail：它推不了设备请求的皮肤（没有镜像或正在忙） */
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb);
@@ -51,6 +53,7 @@ const char *pet_action_name(pet_action_t action);
 int64_t pet_link_ms_since_state(void);
 int64_t pet_link_ms_since_sys(void);
 int64_t pet_link_ms_since_svc(void);
+int64_t pet_link_ms_since_model(void);
 uint32_t pet_link_state_seq(void);
 uint32_t pet_link_atlas_seq(void);
 uint32_t pet_link_glyph_seq(void);

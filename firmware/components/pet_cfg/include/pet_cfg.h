@@ -10,6 +10,7 @@ typedef struct {
     bool mute;             /* 静音开关 */
     uint8_t vol;           /* 音量 0..100 */
     bool imu_gestures;     /* IMU 扩展手势（盖屏/轻敲/抬起） */
+    bool cycle;            /* 桌面循环：每分钟在面板 0..2 之间自动轮换 */
     uint8_t pomo_work_min; /* 番茄专注分钟数 */
     uint8_t pomo_break_min;/* 番茄休息分钟数 */
     int32_t tz_min;        /* 最后一次主机下发的时区分钟偏移 */

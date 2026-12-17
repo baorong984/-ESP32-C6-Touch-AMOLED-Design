@@ -68,19 +68,23 @@ static const pet_ui_layout_t kLayouts[PET_UI_LAYOUT_COUNT] = {
 #define SYS_SUB_Y 168
 #define SYS_ROWS 4
 
-/* 面板 2（服务状态）：汇总行 + 3×3 图标格 */
+/* 面板 2（服务状态）：汇总行 + 3×3 图标格 + 底部模型档案行 */
 #define SVC_SUM_Y 58
 #define SVC_SUM_DOT_X 16
 #define SVC_SUM_TEXT_X 36
 #define SVC_CELL_X0 10
 #define SVC_CELL_Y0 100
 #define SVC_CELL_W 146
-#define SVC_CELL_H 116
-#define SVC_CELL_GAP 11
+#define SVC_CELL_H 104
+#define SVC_CELL_GAP 8
 #define SVC_CELL_DOT_SIZE 10
-#define SVC_CELL_ICON_Y 10
-#define SVC_CELL_TAG_Y 54
-#define SVC_CELL_MS_Y 92
+#define SVC_CELL_ICON_Y 8
+#define SVC_CELL_TAG_Y 50
+#define SVC_CELL_MS_Y 82
+/* 模型档案行：九宫格底边落在 y=428，屏幕还剩 52px */
+#define SVC_MODEL_X 10
+#define SVC_MODEL_Y 436
+#define SVC_MODEL_W 460
 
 #define CARD_COLOR 0x1C1C1E
 #define CARD_RADIUS 20
@@ -131,6 +135,7 @@ static lv_obj_t *svc_cell[PET_UI_SVC_MAX];
 static lv_obj_t *svc_icon[PET_UI_SVC_MAX];
 static lv_obj_t *svc_tag[PET_UI_SVC_MAX];
 static lv_obj_t *svc_ms[PET_UI_SVC_MAX];
+static lv_obj_t *svc_model_lbl;
 
 /* 面板 3：时钟与番茄钟 */
 static lv_obj_t *pomo_badge;
@@ -206,7 +211,7 @@ static const char *const kSwitched = "已切换";
 static const char *const kSkinMissing = "无此皮肤";
 static const char *const kTileBright = "亮度";
 static const char *const kTileOff = "息屏";
-static const char *const kTileSync = "同步";
+static const char *const kTileCycle = "循环";
 static const char *const kTileSkin = "换肤";
 static const char *const kTileRotate = "旋转";
 static const char *const kTileMute = "声音";
@@ -216,19 +221,19 @@ static const char *const kTileImu = "手势";
 /* 下拉面板九宫格磁贴：上方 32x32 抗锯齿图标 + 下方 2 字中文 */
 static const char *const kTiles[9] = {
     kMenuSettings, kTileBright, kTileOff,
-    kTileSync,     kTileSkin,   kTileRotate,
+    kTileCycle,    kTileSkin,   kTileRotate,
     kTileMute,     kTilePomo,   kTileImu,
 };
 static const lv_image_dsc_t *const kTileIcons[9] = {
     &ui_icon_settings, &ui_icon_bright, &ui_icon_off,
-    &ui_icon_sync,     &ui_icon_skin,   &ui_icon_rotate,
+    &ui_icon_cycle,    &ui_icon_skin,   &ui_icon_rotate,
     &ui_icon_sound,    &ui_icon_pomo,   &ui_icon_imu,
 };
 /* 磁贴序号 → 动作码；PET_UI_ACT_WAKE / PANEL_NEXT 不占磁贴，
    所以不能直接用序号当动作码 */
 static const int kTileActs[9] = {
     PET_UI_ACT_SETTINGS, PET_UI_ACT_BRIGHT,    PET_UI_ACT_SCREEN_OFF,
-    PET_UI_ACT_SYNC,     PET_UI_ACT_SKIN_NEXT, PET_UI_ACT_ROTATE,
+    PET_UI_ACT_CYCLE,    PET_UI_ACT_SKIN_NEXT, PET_UI_ACT_ROTATE,
     PET_UI_ACT_MUTE,     PET_UI_ACT_POMO,      PET_UI_ACT_IMU_TOGGLE,
 };
 #define TILE_ACT_COUNT 9
@@ -273,10 +278,12 @@ static lv_obj_t *off_layer;
 static lv_obj_t *rotate_tile;
 static lv_obj_t *mute_tile;
 static lv_obj_t *imu_tile;
+static lv_obj_t *cycle_tile;
 static bool s_rotate_on = true;
 static bool s_muted;
 static uint8_t s_sound_vol = 70;
 static bool s_imu_on = true;
+static bool s_cycle_on;
 static int32_t s_press_y;
 static bool s_press_tracking;
 
@@ -405,7 +412,8 @@ static void shade_tile_click_cb(lv_event_t *e)
     }
     /* 其余动作交给 main；除唤醒和开关类磁贴外都先收起面板 */
     if (act != PET_UI_ACT_WAKE && act != PET_UI_ACT_ROTATE &&
-        act != PET_UI_ACT_MUTE && act != PET_UI_ACT_IMU_TOGGLE) {
+        act != PET_UI_ACT_MUTE && act != PET_UI_ACT_IMU_TOGGLE &&
+        act != PET_UI_ACT_CYCLE) {
         shade_slide_to(0);
     }
     if (s_menu_cb) {
@@ -487,6 +495,8 @@ static void shade_ensure(void)
                 mute_tile = tile;
             } else if (kTileActs[i] == PET_UI_ACT_IMU_TOGGLE) {
                 imu_tile = tile;
+            } else if (kTileActs[i] == PET_UI_ACT_CYCLE) {
+                cycle_tile = tile;
             }
         } else {
             lv_obj_set_style_bg_color(tile, lv_color_hex(COLOR_TILE_IDLE),
@@ -507,6 +517,7 @@ static void shade_ensure(void)
     pet_ui_set_rotate_state(s_rotate_on);
     pet_ui_set_sound_state(s_muted, s_sound_vol);
     pet_ui_set_imu_state(s_imu_on);
+    pet_ui_set_cycle_state(s_cycle_on);
 }
 
 static void settings_close_cb(lv_event_t *e)
@@ -930,6 +941,14 @@ static void build_panel_svc(lv_obj_t *parent)
 
         lv_obj_set_hidden(svc_cell[i], true);
     }
+
+    /* 模型档案行：全 ASCII，与九宫格同宽左对齐，超长截断不换行 */
+    svc_model_lbl = make_label(parent, SVC_MODEL_X, SVC_MODEL_Y, SVC_MODEL_W,
+                               COLOR_MUTED);
+    lv_obj_set_style_text_align(svc_model_lbl, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(svc_model_lbl, &noto_24, LV_PART_MAIN);
+    lv_label_set_long_mode(svc_model_lbl, LV_LABEL_LONG_CLIP);
+    lv_label_set_text(svc_model_lbl, "--");
 }
 
 static void pomo_btn_cb(lv_event_t *e)
@@ -1645,6 +1664,21 @@ void pet_ui_set_svc(const pet_svc_t *svc)
     }
 }
 
+void pet_ui_set_model(const pet_model_t *model)
+{
+    char buf[PET_UI_MODEL_PROFILE_MAX + PET_UI_MODEL_NAME_MAX + 8];
+
+    if (!model || (!model->profile[0] && !model->model[0])) {
+        lv_label_set_text(svc_model_lbl, "--");
+        return;
+    }
+
+    snprintf(buf, sizeof(buf), "MODEL %s / %s",
+             model->profile[0] ? model->profile : "--",
+             model->model[0] ? model->model : "--");
+    lv_label_set_text(svc_model_lbl, buf);
+}
+
 void pet_ui_set_rotate_state(bool on)
 {
     s_rotate_on = on;
@@ -1699,6 +1733,26 @@ void pet_ui_set_imu_state(bool on)
                               LV_PART_MAIN);
     lv_obj_t *ic = lv_obj_get_child(imu_tile, 0);
     lv_obj_t *lbl = lv_obj_get_child(imu_tile, 1);
+    if (ic) {
+        lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
+    }
+    if (lbl) {
+        lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
+    }
+}
+
+void pet_ui_set_cycle_state(bool on)
+{
+    s_cycle_on = on;
+    if (!cycle_tile) {
+        return;
+    }
+    lv_color_t fg = lv_color_hex(on ? COLOR_RUNNING : COLOR_MUTED);
+    lv_obj_set_style_bg_color(cycle_tile,
+                              lv_color_hex(on ? 0x1E3A2F : COLOR_BTN),
+                              LV_PART_MAIN);
+    lv_obj_t *ic = lv_obj_get_child(cycle_tile, 0);
+    lv_obj_t *lbl = lv_obj_get_child(cycle_tile, 1);
     if (ic) {
         lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
     }

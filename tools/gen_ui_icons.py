@@ -69,8 +69,8 @@ def draw_off():
     return img
 
 
-def draw_sync():
-    """双弧刷新箭头（同步）"""
+def draw_cycle():
+    """双弧循环箭头（桌面循环）"""
     img = new_canvas()
     d = ImageDraw.Draw(img)
     r = 38
@@ -173,7 +173,7 @@ ICONS = [
     ("ui_icon_settings", draw_settings),
     ("ui_icon_bright",   draw_bright),
     ("ui_icon_off",      draw_off),
-    ("ui_icon_sync",     draw_sync),
+    ("ui_icon_cycle",    draw_cycle),
     ("ui_icon_skin",     draw_skin),
     ("ui_icon_rotate",   draw_rotate),
     ("ui_icon_sound",    draw_sound),

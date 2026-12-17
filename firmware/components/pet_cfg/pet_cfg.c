@@ -31,6 +31,7 @@ static void set_defaults(pet_cfg_t *c)
     c->mute = false;
     c->vol = 70;
     c->imu_gestures = true;
+    c->cycle = false;
     c->pomo_work_min = 25;
     c->pomo_break_min = 5;
     c->tz_min = 480; /* 默认东八区 */

@@ -286,7 +286,7 @@ class FakeDevice:
             tag = it.get("tag")
             tag = tag if isinstance(tag, str) else ""
             parsed.append({
-                "tag": tag[:2],  # 设备只留前 2 个字符
+                "tag": tag[:3],  # 设备最多留 3 个字符
                 "state": _u16(it, "state"),
                 "ms": _u16(it, "ms"),
             })

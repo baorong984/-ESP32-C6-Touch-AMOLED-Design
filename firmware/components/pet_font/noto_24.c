@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 24 px
  * Bpp: 4
- * Opts: --font C:\Users\13283\AppData\Local\Temp\tmp8ygwrg24\noto.ttf --size 24 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E -o D:\Project\ESP32-C6-Touch-AMOLED-Design\firmware\components\pet_font\noto_24.c
+ * Opts: --font C:\Users\13283\AppData\Local\Temp\tmp5rtrrmct\noto.ttf --size 24 --bpp 4 --format lvgl --no-compress --lv-include lvgl.h -r 0x20-0x7E -o D:\Project\ESP32-C6-Touch-AMOLED-Design\firmware\components\pet_font\noto_24.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE

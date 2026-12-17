@@ -44,6 +44,10 @@ static const char *TAG = "main";
 /* 换向后等一帧再整屏重绘，给面板切换扫描方向留时间 */
 #define ROT_SETTLE_MS 20
 
+/* 桌面循环：开启后每分钟在面板 0..2 之间轮换，面板 3（时钟与番茄钟）不参与 */
+#define CYCLE_INTERVAL_MS 60000
+#define CYCLE_LAST_PANEL 2
+
 /* 朝向序号：0=插口朝下 1=插口朝右 2=插口朝上 3=插口朝左 */
 #define ROT_DOWN 0
 #define ROT_RIGHT 1
@@ -59,12 +63,15 @@ static volatile bool s_tap_pending;
 
 static pet_sys_t s_sys;
 static pet_svc_t s_svc;
+static pet_model_t s_model;
 static pet_notify_t s_notify;
 static bool s_sys_dirty;
 static bool s_svc_dirty;
+static bool s_model_dirty;
 static bool s_notify_dirty;
 static bool s_sys_shown;
 static bool s_svc_shown;
+static bool s_model_shown;
 
 /* 用户配置（开机从 NVS 恢复，变更时落盘） */
 static pet_cfg_t s_cfg;
@@ -160,6 +167,12 @@ static void on_svc(const pet_svc_t *svc)
     s_svc_dirty = true;
 }
 
+static void on_model(const pet_model_t *model)
+{
+    s_model = *model;
+    s_model_dirty = true;
+}
+
 static void on_notify(const pet_notify_t *n)
 {
     s_notify = *n;
@@ -176,12 +189,21 @@ static void on_typing(uint8_t cps)
     }
 }
 
+static bool s_cycle_auto;
+static TickType_t s_cycle_at;
+
 /* 切面板是用户操作：算活动，保存面板到 NVS，并告诉主机现在该推哪一组数据 */
 static void on_panel(int idx)
 {
+    if (s_cycle_auto) {
+        /* 自动循环：只让主机换推送内容，不算用户活动、不落盘 */
+        pet_link_send_panel(idx);
+        return;
+    }
     pet_guard_activity();
     s_auto_offline_panel = false;
     s_cfg.panel = (uint8_t)idx;
+    s_cycle_at = xTaskGetTickCount();
     save_cfg_now();
     pet_link_send_panel(idx);
 }
@@ -407,9 +429,12 @@ static void do_menu_act(int act)
         user_display->Set_Backlight(effective_max_brightness());
         pet_ui_set_screen_off(false);
         break;
-    case PET_UI_ACT_SYNC:
-        pet_link_send("{\"v\":1,\"type\":\"hello\"}");
-        pet_ui_toast("已同步");
+    case PET_UI_ACT_CYCLE:
+        s_cfg.cycle = !s_cfg.cycle;
+        s_cycle_at = xTaskGetTickCount();
+        pet_ui_set_cycle_state(s_cfg.cycle);
+        save_cfg_now();
+        pet_ui_toast(s_cfg.cycle ? "循环开" : "循环关");
         break;
     case PET_UI_ACT_ROTATE: {
         static const char *const kRotNames[4] = {"下", "右", "上", "左"};
@@ -517,7 +542,7 @@ static void on_btn_long(void *handle, void *usr_data)
 {
     (void)handle;
     (void)usr_data;
-    s_btn_act = PET_UI_ACT_SYNC;
+    s_btn_act = PET_UI_ACT_CYCLE;
 }
 
 static void boot_button_init(void)
@@ -629,6 +654,7 @@ extern "C" void app_main(void)
         pet_ui_set_panel_cb(on_panel);
         pet_ui_set_sound_state(s_cfg.mute, s_cfg.vol);
         pet_ui_set_imu_state(s_cfg.imu_gestures);
+        pet_ui_set_cycle_state(s_cfg.cycle);
         pet_ui_set_pomo(&s_pomo);
         if (s_cfg.panel > 0 && s_cfg.panel < PET_UI_PANEL_COUNT) {
             pet_ui_set_panel(s_cfg.panel);
@@ -667,6 +693,7 @@ extern "C" void app_main(void)
     pet_link_init(on_state);
     pet_link_set_sys_cb(on_sys);
     pet_link_set_svc_cb(on_svc);
+    pet_link_set_model_cb(on_model);
     pet_link_set_skin_fail_cb(on_skin_fail);
     pet_link_set_notify_cb(on_notify);
     pet_link_set_typing_cb(on_typing);
@@ -701,6 +728,7 @@ extern "C" void app_main(void)
     TickType_t last_vbus = 0;
     TickType_t last_imu = 0;
     TickType_t last_pomo = xTaskGetTickCount();
+    s_cycle_at = xTaskGetTickCount();
     TickType_t crit_batt_since = 0;
 
     while (1) {
@@ -1019,6 +1047,36 @@ extern "C" void app_main(void)
             }
         }
 
+        if (s_model_dirty) {
+            s_model_dirty = false;
+            s_model_shown = true;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_model(&s_model);
+                Lvgl_unlock();
+            }
+        } else if (s_model_shown && pet_link_ms_since_model() > SVC_STALE_MS) {
+            s_model_shown = false;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_model(NULL);
+                Lvgl_unlock();
+            }
+        }
+
+        /* 桌面循环：每分钟在面板 0..2 之间轮换；息屏或离线强制时钟面板时暂停 */
+        if (s_cfg.cycle && !s_screen_off && !s_auto_offline_panel &&
+            pet_guard_level() != PET_GUARD_OFF &&
+            xTaskGetTickCount() - s_cycle_at >= pdMS_TO_TICKS(CYCLE_INTERVAL_MS)) {
+            s_cycle_at = xTaskGetTickCount();
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                int cur = pet_ui_panel();
+
+                s_cycle_auto = true;
+                pet_ui_set_panel(cur < CYCLE_LAST_PANEL ? cur + 1 : 0);
+                s_cycle_auto = false;
+                Lvgl_unlock();
+            }
+        }
+
         ui_update_time();
 
         pet_action_t action = pet_link_action();
@@ -1028,12 +1086,10 @@ extern "C" void app_main(void)
             s_typing_cps = 0;
         }
 
-        if (action != shown_action) {
+        bool action_changed = (action != shown_action);
+        if (action_changed) {
             bool first_init = (shown_action == (pet_action_t)0xFF);
             shown_action = action;
-            s_in_typing = false;
-            pet_anim_set_fps_override(0);
-            pet_anim_set_action(pet_action_name(action));
             if (!first_init && shown_connected) {
                 if (action == PET_ACTION_FAILED) {
                     play_sound_if_allowed(PET_SOUND_FAILED);
@@ -1043,8 +1099,8 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 仅在 idle 态启用打字互动，不覆盖 failed / running / waiting 告警状态 */
-        if (action == PET_ACTION_IDLE && typing_now) {
+        /* 打字最高优先级：与会话四态无关，与 PC 悬浮窗一致；停打后恢复当前会话动作 */
+        if (typing_now) {
             uint16_t fps = (uint16_t)(8 + s_typing_cps);
             if (fps > 22) {
                 fps = 22;
@@ -1058,7 +1114,7 @@ extern "C" void app_main(void)
                 s_in_typing = true;
                 pet_anim_set_action(act);
             }
-        } else if (s_in_typing) {
+        } else if (s_in_typing || action_changed) {
             s_in_typing = false;
             pet_anim_set_fps_override(0);
             pet_anim_set_action(pet_action_name(action));

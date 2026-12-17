@@ -44,6 +44,7 @@ typedef enum {
 static pet_link_state_cb_t s_on_state;
 static pet_link_sys_cb_t s_on_sys;
 static pet_link_svc_cb_t s_on_svc;
+static pet_link_model_cb_t s_on_model;
 static pet_link_skin_fail_cb_t s_on_skin_fail;
 static pet_link_notify_cb_t s_on_notify;
 static pet_link_typing_cb_t s_on_typing;
@@ -51,6 +52,7 @@ static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
 static int64_t s_last_sys_us = NEVER_US;
 static int64_t s_last_svc_us = NEVER_US;
+static int64_t s_last_model_us = NEVER_US;
 static int64_t s_atlas_last_us;
 static uint32_t s_state_seq;
 static uint32_t s_atlas_seq;
@@ -514,7 +516,7 @@ static void handle_svc(const cJSON *root)
             out = &svc.items[svc.count++];
             tag = cJSON_GetObjectItemCaseSensitive(item, "tag");
             if (cJSON_IsString(tag) && tag->valuestring) {
-                /* copy_str 按 char[3] 截断，设备侧同样只留 2 个字符 */
+                /* copy_str 按 char[4] 截断，设备侧最多留 3 个字符 */
                 copy_str(out->tag, sizeof(out->tag), tag->valuestring);
             }
             icon = cJSON_GetObjectItemCaseSensitive(item, "icon");
@@ -531,6 +533,25 @@ static void handle_svc(const cJSON *root)
         s_on_svc(&svc);
     }
     request_missing_icons(&svc);
+}
+
+static void handle_model(const cJSON *root)
+{
+    pet_model_t model = {0};
+    const cJSON *profile = cJSON_GetObjectItemCaseSensitive(root, "profile");
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(root, "model");
+
+    if (cJSON_IsString(profile) && profile->valuestring) {
+        copy_str(model.profile, sizeof(model.profile), profile->valuestring);
+    }
+    if (cJSON_IsString(name) && name->valuestring) {
+        copy_str(model.model, sizeof(model.model), name->valuestring);
+    }
+
+    s_last_model_us = esp_timer_get_time();
+    if (s_on_model) {
+        s_on_model(&model);
+    }
 }
 
 static void handle_atlas_begin(const cJSON *root)
@@ -863,6 +884,8 @@ static void handle_line(void)
         handle_sys(root);
     } else if (type_str && strcmp(type_str, "svc") == 0) {
         handle_svc(root);
+    } else if (type_str && strcmp(type_str, "model") == 0) {
+        handle_model(root);
     } else if (type_str && strcmp(type_str, "atlas.begin") == 0) {
         handle_atlas_begin(root);
     } else if (type_str && strcmp(type_str, "atlas.chunk") == 0) {
@@ -967,6 +990,11 @@ void pet_link_set_svc_cb(pet_link_svc_cb_t cb)
     s_on_svc = cb;
 }
 
+void pet_link_set_model_cb(pet_link_model_cb_t cb)
+{
+    s_on_model = cb;
+}
+
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb)
 {
     s_on_skin_fail = cb;
@@ -1030,6 +1058,11 @@ int64_t pet_link_ms_since_sys(void)
 int64_t pet_link_ms_since_svc(void)
 {
     return (esp_timer_get_time() - s_last_svc_us) / 1000;
+}
+
+int64_t pet_link_ms_since_model(void)
+{
+    return (esp_timer_get_time() - s_last_model_us) / 1000;
 }
 
 uint32_t pet_link_state_seq(void)

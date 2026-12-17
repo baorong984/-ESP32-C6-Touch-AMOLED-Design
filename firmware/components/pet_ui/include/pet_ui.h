@@ -34,8 +34,12 @@ typedef struct {
 
 /* 服务格子：3×3 九宫格，最多 9 个 */
 #define PET_UI_SVC_MAX 9
-#define PET_UI_SVC_TAG_MAX 3 /* 2 个 ASCII 字符 + 结束符 */
+#define PET_UI_SVC_TAG_MAX 4 /* 3 个 ASCII 字符 + 结束符 */
 #define PET_UI_SVC_ICON_MAX 8 /* 主机下发的图标 key，最长 7 个字符 */
+
+/* 模型档案：全 ASCII，设备内置 noto_24 覆盖 0x20-0x7E */
+#define PET_UI_MODEL_PROFILE_MAX 16 /* 15 个字符 + 结束符 */
+#define PET_UI_MODEL_NAME_MAX 32    /* 31 个字符 + 结束符 */
 
 typedef enum {
     PET_ACTION_IDLE = 0,
@@ -75,7 +79,7 @@ typedef enum {
 } pet_svc_state_t;
 
 typedef struct {
-    char tag[PET_UI_SVC_TAG_MAX];  /* 服务 key 的前 2 个字符，大写 ASCII */
+    char tag[PET_UI_SVC_TAG_MAX];  /* 服务 key 的前 2~3 个字符，大写 ASCII */
     char icon[PET_UI_SVC_ICON_MAX]; /* 图标 key，空串表示主机没给 */
     uint8_t state;                 /* pet_svc_state_t */
     uint16_t latency_ms;
@@ -88,6 +92,12 @@ typedef struct {
     uint8_t count;
     pet_svc_item_t items[PET_UI_SVC_MAX];
 } pet_svc_t;
+
+/* 面板 2 底部：当前生效的模型档案（主机从转发器 /healthz 取），空串表示未知 */
+typedef struct {
+    char profile[PET_UI_MODEL_PROFILE_MAX];
+    char model[PET_UI_MODEL_NAME_MAX];
+} pet_model_t;
 
 typedef enum {
     PET_NOTIFY_INFO = 0,
@@ -162,7 +172,7 @@ enum {
     PET_UI_ACT_SETTINGS = 0,
     PET_UI_ACT_BRIGHT,
     PET_UI_ACT_SCREEN_OFF,
-    PET_UI_ACT_SYNC,
+    PET_UI_ACT_CYCLE,
     PET_UI_ACT_SKIN_NEXT,
     PET_UI_ACT_WAKE,
     PET_UI_ACT_ROTATE,
@@ -188,12 +198,14 @@ void pet_ui_set_panel_cb(void (*cb)(int idx));
 /* 面板 1/2 数据；传 NULL 表示暂无数据或已过期，界面显示占位 */
 void pet_ui_set_sys(const pet_sys_t *sys);
 void pet_ui_set_svc(const pet_svc_t *svc);
+void pet_ui_set_model(const pet_model_t *model);
 
-/* 自动旋转 / 声音（三档+静音） / IMU 手势开关的磁贴配色 */
+/* 自动旋转 / 声音（三档+静音） / IMU 手势开关 / 桌面循环开关的磁贴配色 */
 void pet_ui_set_rotate_state(bool on);
 void pet_ui_set_mute_state(bool muted);
 void pet_ui_set_sound_state(bool muted, uint8_t vol);
 void pet_ui_set_imu_state(bool on);
+void pet_ui_set_cycle_state(bool on);
 
 /* 事件提醒气泡（按需创建、点击或超时自动销毁，零常驻 LVGL 内存） */
 void pet_ui_show_notify(const pet_notify_t *n);

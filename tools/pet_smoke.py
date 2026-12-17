@@ -429,10 +429,6 @@ def main():
                     # 推不了必须明确回绝，否则设备会一直停在"推送中"
                     link.send_json({"v": PROTO, "type": "skin.fail", "pet": pet,
                                     "reason": "missing"})
-            elif kind == "hello":
-                # 设备按"同步"磁贴：立刻推一帧当前状态，不等 3 秒周期
-                link.send_json(STATES[index % len(STATES)])
-                print("收到 hello，立即回送状态帧")
             elif kind == "panel":
                 panel = int(msg.get("idx", 0) or 0)
                 print("设备切到面板 %d" % panel)
