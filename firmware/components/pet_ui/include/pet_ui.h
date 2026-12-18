@@ -223,6 +223,10 @@ void pet_ui_redraw_all(void);
 /* 屏幕底部浮层提示（LVGL 任务上下文调用），1.6s 自动消失 */
 void pet_ui_toast(const char *text);
 
+/* 打字气泡：显示本次按键的 ASCII 字符（LVGL 任务上下文调用）；left 为真时气泡在桌宠区左上角，
+   否则在右上角，尾巴都指向桌宠。600ms 无新按键自动隐藏 */
+void pet_ui_show_key(const char *text, bool left);
+
 /* 息屏遮罩：true 显示全黑可点击唤醒层，false 撤掉 */
 void pet_ui_set_screen_off(bool on);
 

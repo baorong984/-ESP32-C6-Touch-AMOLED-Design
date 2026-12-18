@@ -7,6 +7,8 @@
 
 #define PET_PROTO_VERSION 1
 #define PET_CHUNK_MAX 4096
+/* typing.ch 的字符上限：ASCII 单字符，或 SPC / ENT / BSP / TAB 这类兜底词 */
+#define PET_TYPING_CH_MAX 3
 
 typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
 typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
@@ -14,7 +16,7 @@ typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
 typedef void (*pet_link_model_cb_t)(const pet_model_t *model);
 typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
 typedef void (*pet_link_notify_cb_t)(const pet_notify_t *notify);
-typedef void (*pet_link_typing_cb_t)(uint8_t cps);
+typedef void (*pet_link_typing_cb_t)(uint8_t cps, const char *ch);
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,7 +35,8 @@ void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb);
 /* 主机推送一次性事件提醒气泡 */
 void pet_link_set_notify_cb(pet_link_notify_cb_t cb);
 
-/* 主机推送打字速率（每秒按键数 0..30） */
+/* 主机推送打字速率（每秒按键数 0..30）；ch 非 NULL 表示这是一次按键（空串表示没有可显示字符），
+   NULL 表示只是手速心跳 */
 void pet_link_set_typing_cb(pet_link_typing_cb_t cb);
 
 void pet_link_poll(uint32_t timeout_ms);

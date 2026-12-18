@@ -99,9 +99,16 @@ static pet_pomo_t s_pomo;
 
 /* 主机打字互动状态：超过 1.5s 无新消息自动停打 */
 #define TYPING_TIMEOUT_US 1500000LL
+/* 每次按键跳 2 帧：typing 动作按「拍下/抬起」交替编排，跳 2 帧保证每键都是一次拍下 */
+#define TYPING_STEP_FRAMES 2
 static uint8_t s_typing_cps;
 static int64_t s_typing_at_us;
 static bool s_in_typing;
+/* 链路任务写、主循环读：只留最新一次按键的字符，计数用来算这轮该跳几帧 */
+static portMUX_TYPE s_key_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_key_text[PET_TYPING_CH_MAX + 1];
+static uint32_t s_key_seq;
+static uint32_t s_key_seen;
 
 static void save_cfg_now(void)
 {
@@ -180,13 +187,41 @@ static void on_notify(const pet_notify_t *n)
     pet_guard_activity();
 }
 
-static void on_typing(uint8_t cps)
+static void on_typing(uint8_t cps, const char *ch)
 {
     s_typing_cps = cps;
     s_typing_at_us = esp_timer_get_time();
     if (cps > 0) {
         pet_guard_activity();
+        /* ch 非 NULL 就是一次按键（值可能为空或不可显示），键帽只在有字符时显示 */
+        if (ch) {
+            size_t n = strlen(ch);
+
+            if (n > PET_TYPING_CH_MAX) {
+                n = PET_TYPING_CH_MAX;
+            }
+            portENTER_CRITICAL(&s_key_mux);
+            memcpy(s_key_text, ch, n);
+            s_key_text[n] = '\0';
+            s_key_seq++;
+            portEXIT_CRITICAL(&s_key_mux);
+        }
     }
+}
+
+/* 取走这轮新到的按键：返回按键次数，text 拿到最新一次字符 */
+static uint32_t take_keys(char *text)
+{
+    uint32_t hits;
+
+    portENTER_CRITICAL(&s_key_mux);
+    hits = s_key_seq - s_key_seen;
+    s_key_seen = s_key_seq;
+    if (hits && text) {
+        memcpy(text, s_key_text, sizeof(s_key_text));
+    }
+    portEXIT_CRITICAL(&s_key_mux);
+    return hits;
 }
 
 static bool s_cycle_auto;
@@ -1102,6 +1137,9 @@ extern "C" void app_main(void)
         /* 打字最高优先级：与会话四态无关，与 PC 悬浮窗一致；停打后恢复当前会话动作 */
         if (typing_now) {
             uint16_t fps = (uint16_t)(8 + s_typing_cps);
+            char key[PET_TYPING_CH_MAX + 1] = {0};
+            uint32_t hits;
+
             if (fps > 22) {
                 fps = 22;
             }
@@ -1114,10 +1152,23 @@ extern "C" void app_main(void)
                 s_in_typing = true;
                 pet_anim_set_action(act);
             }
+
+            hits = take_keys(key);
+            if (hits) {
+                /* 积压的按键按 2 次封顶：卡顿后不一口气跳太多帧 */
+                pet_anim_advance((uint8_t)(TYPING_STEP_FRAMES *
+                                           (hits > 2 ? 2 : hits)));
+                if (key[0] && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    pet_ui_show_key(key, pet_anim_strike_left());
+                    Lvgl_unlock();
+                }
+            }
         } else if (s_in_typing || action_changed) {
             s_in_typing = false;
             pet_anim_set_fps_override(0);
             pet_anim_set_action(pet_action_name(action));
+            /* 停打时把残留按键计数清掉，免得下次开打补跳并亮出旧字符 */
+            (void)take_keys(NULL);
         }
 
         if (s_tap_pending) {

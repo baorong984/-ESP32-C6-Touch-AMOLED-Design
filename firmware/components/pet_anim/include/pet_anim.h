@@ -20,6 +20,11 @@ void pet_anim_set_action(const char *name);
 void pet_anim_play_temp(const char *name);
 /* 临时覆盖动画帧率（0 表示恢复图集默认 fps），用于打字手速联动 */
 void pet_anim_set_fps_override(uint16_t fps);
+/* 逐键步进：下一次 tick 立刻渲染拍下帧（偶数帧）并与上一次左右交替；
+   限速 30 次/秒，积压封顶 4 帧 */
+void pet_anim_advance(uint8_t frames);
+/* 最近一次 pet_anim_advance 决定落在哪只爪子：true = 左爪（拍下帧的第一帧） */
+bool pet_anim_strike_left(void);
 void pet_anim_tick(void);
 
 #ifdef __cplusplus

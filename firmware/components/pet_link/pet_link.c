@@ -838,11 +838,32 @@ static void handle_notify(const cJSON *root)
 static void handle_typing(const cJSON *root)
 {
     uint16_t cps = json_u16(root, "cps");
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(root, "ch");
+    const char *ch = NULL;
+
     if (cps > 30) {
         cps = 30;
     }
+
+    /* 字段存在即一次按键（值可为空或不可显示），缺失才只是手速心跳 */
+    if (cJSON_IsString(item) && item->valuestring) {
+        size_t n = strlen(item->valuestring);
+        size_t i;
+        bool ok = n >= 1 && n <= PET_TYPING_CH_MAX;
+
+        for (i = 0; ok && i < n; i++) {
+            unsigned char c = (unsigned char)item->valuestring[i];
+            ok = c >= 0x20 && c <= 0x7E;
+        }
+        if (ok) {
+            ch = item->valuestring;
+        } else {
+            ch = "";
+        }
+    }
+
     if (s_on_typing) {
-        s_on_typing((uint8_t)cps);
+        s_on_typing((uint8_t)cps, ch);
     }
 }
 

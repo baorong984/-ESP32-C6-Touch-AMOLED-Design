@@ -274,6 +274,13 @@ static void (*s_menu_cb)(int act);
 static lv_obj_t *toast_lbl;
 static lv_obj_t *notify_card;
 static lv_timer_t *notify_timer;
+
+/* 打字气泡：常驻一个隐藏对象，逐键只改文本并重置定时器（每秒最多 30 次，不能反复创建删除） */
+#define KEY_CAP_HIDE_MS 600
+static lv_obj_t *key_cap;
+static lv_obj_t *key_tail;
+static lv_obj_t *key_lbl;
+static lv_timer_t *key_timer;
 static lv_obj_t *off_layer;
 static lv_obj_t *rotate_tile;
 static lv_obj_t *mute_tile;
@@ -1908,6 +1915,77 @@ void pet_ui_toast(const char *text)
     lv_obj_set_style_text_font(lbl, &noto_ui_24, LV_PART_MAIN);
     toast_lbl = bg;
     lv_timer_create(toast_hide_timer_cb, 1600, NULL);
+}
+
+static void key_hide_timer_cb(lv_timer_t *t)
+{
+    if (key_cap) {
+        lv_obj_set_hidden(key_cap, true);
+    }
+    if (key_tail) {
+        lv_obj_set_hidden(key_tail, true);
+    }
+    lv_timer_pause(t);
+}
+
+/* 气泡挂在桌宠容器里：布局轮换时跟着桌宠走，不用再算位置 */
+void pet_ui_show_key(const char *text, bool left)
+{
+    if (!pet_box || !text || !text[0]) {
+        return;
+    }
+
+    if (!key_cap) {
+        /* 尾巴先建：与气泡同级的兄弟，绘制在气泡下面，上半截被气泡盖住，只露出指向桌宠的尖角 */
+        key_tail = lv_obj_create(pet_box);
+        lv_obj_remove_style_all(key_tail);
+        lv_obj_set_clickable(key_tail, false);
+        lv_obj_set_size(key_tail, 14, 14);
+        lv_obj_set_style_bg_color(key_tail, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(key_tail, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_transform_pivot_x(key_tail, 7, LV_PART_MAIN);
+        lv_obj_set_style_transform_pivot_y(key_tail, 7, LV_PART_MAIN);
+        lv_obj_set_style_transform_rotation(key_tail, 450, LV_PART_MAIN);
+
+        key_cap = lv_obj_create(pet_box);
+        lv_obj_remove_style_all(key_cap);
+        lv_obj_set_clickable(key_cap, false);
+        lv_obj_set_size(key_cap, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(key_cap, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(key_cap, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(key_cap, 14, LV_PART_MAIN);
+        lv_obj_set_style_pad_hor(key_cap, 12, LV_PART_MAIN);
+        lv_obj_set_style_pad_ver(key_cap, 6, LV_PART_MAIN);
+
+        key_lbl = lv_label_create(key_cap);
+        lv_obj_set_style_text_color(key_lbl, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
+        lv_obj_set_style_text_font(key_lbl, &noto_24, LV_PART_MAIN);
+        lv_obj_set_hidden(key_cap, true);
+        lv_obj_set_hidden(key_tail, true);
+    }
+
+    lv_label_set_text(key_lbl, text);
+    /* 气泡跟着这一下拍下的爪子换边；宽度随字符变，尾巴每次重新贴到气泡靠桌宠的那一角 */
+    if (left) {
+        lv_obj_align(key_cap, LV_ALIGN_TOP_LEFT, 8, 4);
+    } else {
+        lv_obj_align(key_cap, LV_ALIGN_TOP_RIGHT, -8, 4);
+    }
+    lv_obj_update_layout(key_cap);
+    if (left) {
+        lv_obj_align_to(key_tail, key_cap, LV_ALIGN_OUT_BOTTOM_RIGHT, -14, -9);
+    } else {
+        lv_obj_align_to(key_tail, key_cap, LV_ALIGN_OUT_BOTTOM_LEFT, 14, -9);
+    }
+    lv_obj_set_hidden(key_cap, false);
+    lv_obj_set_hidden(key_tail, false);
+
+    if (key_timer) {
+        lv_timer_reset(key_timer);
+        lv_timer_resume(key_timer);
+    } else {
+        key_timer = lv_timer_create(key_hide_timer_cb, KEY_CAP_HIDE_MS, NULL);
+    }
 }
 
 static void off_wake_click_cb(lv_event_t *e)

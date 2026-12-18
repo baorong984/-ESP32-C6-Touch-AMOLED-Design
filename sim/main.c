@@ -962,6 +962,49 @@ static void panel_checks(void)
     render(RENDER_TICKS);
 }
 
+/* 打字气泡：跟着拍下的爪子换边，600ms 无新按键自动隐藏 */
+static void key_bubble_checks(void)
+{
+    const pet_ui_layout_t *L;
+    int w = 110;
+    int h = 70;
+    int left_x0;
+    int right_x0;
+    int y0;
+
+    printf("scenario: typing key bubble\n");
+
+    pet_ui_set_panel(0);
+    pet_ui_set_layout(0);
+    render(RENDER_TICKS);
+    L = pet_ui_layout();
+    left_x0 = L->pet_x;
+    right_x0 = L->pet_x + L->pet_w - w;
+    y0 = L->pet_y;
+
+    pet_ui_show_key("SPC", false);
+    render(RENDER_TICKS);
+    expect(region_color_pixels(right_x0, y0, w, h, 0xFFFF) > 50,
+           "右爪拍下：气泡在桌宠区右上角");
+    dump("17-key-bubble-right");
+
+    pet_ui_show_key("ENT", true);
+    render(RENDER_TICKS);
+    expect(region_color_pixels(left_x0, y0, w, h, 0xFFFF) > 50,
+           "左爪拍下：气泡换到左上角");
+    expect(region_color_pixels(right_x0, y0, w, h, 0xFFFF) == 0,
+           "换边后右上角不再残留");
+    dump("18-key-bubble-left");
+
+    render(160); /* 800ms，超过 600ms 的隐藏定时器 */
+    expect(region_color_pixels(left_x0, y0, w, h, 0xFFFF) == 0,
+           "600ms 无新按键后气泡自动隐藏");
+
+    pet_ui_show_key("a", false);
+    render(RENDER_TICKS);
+    expect(region_color_pixels(right_x0, y0, w, h, 0xFFFF) > 50, "再次按键重新显示");
+}
+
 int main(void)
 {
     static uint8_t pet_frame[PET_UI_FRAME_W * PET_UI_FRAME_H * 2];
@@ -1096,6 +1139,7 @@ int main(void)
     layout_checks();
     guard_checks();
     panel_checks();
+    key_bubble_checks();
 
     report_mem("end of run");
     printf("failed checks: %d\n", g_fail);
