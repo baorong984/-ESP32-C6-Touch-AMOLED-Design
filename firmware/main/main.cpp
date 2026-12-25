@@ -180,6 +180,23 @@ static void on_model(const pet_model_t *model)
     s_model_dirty = true;
 }
 
+static bool s_screen_off_req;
+static bool s_screen_on_req;
+static portMUX_TYPE s_screen_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void on_screen(bool on)
+{
+    portENTER_CRITICAL(&s_screen_mux);
+    if (on) {
+        s_screen_on_req = true;
+        s_screen_off_req = false;
+    } else {
+        s_screen_off_req = true;
+        s_screen_on_req = false;
+    }
+    portEXIT_CRITICAL(&s_screen_mux);
+}
+
 static void on_notify(const pet_notify_t *n)
 {
     s_notify = *n;
@@ -732,6 +749,7 @@ extern "C" void app_main(void)
     pet_link_set_skin_fail_cb(on_skin_fail);
     pet_link_set_notify_cb(on_notify);
     pet_link_set_typing_cb(on_typing);
+    pet_link_set_screen_cb(on_screen);
     pet_link_send_panel(pet_ui_panel());
     ESP_LOGI(TAG, "link up, animation %s",
              pet_anim_ready() ? "ready" : "waiting for atlas");
@@ -982,6 +1000,30 @@ extern "C" void app_main(void)
                 Lvgl_unlock();
             }
             ESP_LOGI(TAG, "icons updated");
+        }
+
+        /* 主机联动息屏 / 唤醒（锁屏 / 休眠 / 关机 → 立即息屏；解锁 / 恢复 → 立即唤醒） */
+        bool req_off = false;
+        bool req_on = false;
+        portENTER_CRITICAL(&s_screen_mux);
+        req_off = s_screen_off_req;
+        req_on = s_screen_on_req;
+        s_screen_off_req = false;
+        s_screen_on_req = false;
+        portEXIT_CRITICAL(&s_screen_mux);
+        if (req_off) {
+            if (!s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                /* 不调 pet_guard_activity()，避免把已经 PET_GUARD_OFF 的面板又唤醒 */
+                s_screen_off = true;
+                user_display->Set_Backlight(0);
+                pet_ui_set_screen_off(true);
+                Lvgl_unlock();
+            }
+        } else if (req_on) {
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                do_menu_act(PET_UI_ACT_WAKE);
+                Lvgl_unlock();
+            }
         }
 
         /* 一次性事件提醒气泡 */

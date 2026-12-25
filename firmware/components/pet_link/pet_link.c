@@ -48,6 +48,7 @@ static pet_link_model_cb_t s_on_model;
 static pet_link_skin_fail_cb_t s_on_skin_fail;
 static pet_link_notify_cb_t s_on_notify;
 static pet_link_typing_cb_t s_on_typing;
+static pet_link_screen_cb_t s_on_screen;
 static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
 static int64_t s_last_sys_us = NEVER_US;
@@ -867,6 +868,19 @@ static void handle_typing(const cJSON *root)
     }
 }
 
+static void handle_screen(const cJSON *root)
+{
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(root, "on");
+
+    if (!cJSON_IsBool(on)) {
+        send_err("badfield");
+        return;
+    }
+    if (s_on_screen) {
+        s_on_screen(cJSON_IsTrue(on));
+    }
+}
+
 static void handle_line(void)
 {
     cJSON *root;
@@ -927,6 +941,8 @@ static void handle_line(void)
         handle_notify(root);
     } else if (type_str && strcmp(type_str, "typing") == 0) {
         handle_typing(root);
+    } else if (type_str && strcmp(type_str, "screen") == 0) {
+        handle_screen(root);
     } else if (type_str && strcmp(type_str, "ping") == 0) {
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
@@ -1029,6 +1045,11 @@ void pet_link_set_notify_cb(pet_link_notify_cb_t cb)
 void pet_link_set_typing_cb(pet_link_typing_cb_t cb)
 {
     s_on_typing = cb;
+}
+
+void pet_link_set_screen_cb(pet_link_screen_cb_t cb)
+{
+    s_on_screen = cb;
 }
 
 void pet_link_poll(uint32_t timeout_ms)

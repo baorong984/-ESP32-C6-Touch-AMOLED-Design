@@ -17,6 +17,7 @@ typedef void (*pet_link_model_cb_t)(const pet_model_t *model);
 typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
 typedef void (*pet_link_notify_cb_t)(const pet_notify_t *notify);
 typedef void (*pet_link_typing_cb_t)(uint8_t cps, const char *ch);
+typedef void (*pet_link_screen_cb_t)(bool on);
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,6 +39,9 @@ void pet_link_set_notify_cb(pet_link_notify_cb_t cb);
 /* 主机推送打字速率（每秒按键数 0..30）；ch 非 NULL 表示这是一次按键（空串表示没有可显示字符），
    NULL 表示只是手速心跳 */
 void pet_link_set_typing_cb(pet_link_typing_cb_t cb);
+
+/* 主机联动控制屏幕开关（锁屏 / 休眠 / 关机 → false；解锁 / 恢复 → true） */
+void pet_link_set_screen_cb(pet_link_screen_cb_t cb);
 
 void pet_link_poll(uint32_t timeout_ms);
 bool pet_link_send(const char *json_line);
