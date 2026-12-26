@@ -27,6 +27,9 @@ void pet_anim_advance(uint8_t frames);
 bool pet_anim_strike_left(void);
 void pet_anim_tick(void);
 
+/* 复用单帧缓冲（78KB）：供离线重力玩具模式从 Flash 读取真实桌宠帧降采样，零额外静态 RAM */
+uint8_t *pet_anim_buf(void);
+
 #ifdef __cplusplus
 }
 #endif

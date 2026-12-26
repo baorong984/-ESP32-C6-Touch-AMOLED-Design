@@ -16,9 +16,8 @@
 #define PET_GUARD_IDLE_DIM_MS 300000  /* 5min 降亮 */
 #define PET_GUARD_IDLE_OFF_MS 1800000 /* 30min 熄屏 */
 
-/* 断连（超过 30s 没收到有效 state） */
-#define PET_GUARD_LINK_DIM_MS 30000  /* 30s 降亮 */
-#define PET_GUARD_LINK_OFF_MS 300000 /* 5min 熄屏 */
+/* 插线未桥接（超过 30s 没收到有效 state）：不降亮，10s 无操作自动熄屏 */
+#define PET_GUARD_LINK_OFF_MS 10000 /* 10s 熄屏 */
 
 /* 纯电池供电节能阈值（拔线模式） */
 #define PET_GUARD_BATT_DIM_MS 60000  /* 1min 降亮 */

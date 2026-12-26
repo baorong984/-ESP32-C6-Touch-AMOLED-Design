@@ -113,20 +113,27 @@ void pet_guard_tick(int64_t now_ms, bool linked)
     s_last_tick_ms = now_ms;
 
     if (s_on_battery) {
+        /* 电池模式：按活动计时 1min 降亮、3min 熄屏 */
         dim_at = s_last_activity_ms + PET_GUARD_BATT_DIM_MS;
         off_at = s_last_activity_ms + PET_GUARD_BATT_OFF_MS;
+        level = PET_GUARD_ACTIVE;
+        if (now_ms >= off_at) {
+            level = PET_GUARD_OFF;
+        } else if (now_ms >= dim_at) {
+            level = PET_GUARD_DIM;
+        }
+    } else if (linked) {
+        /* 插线且已桥接：固定按用户设置的亮度常亮展示（防烧屏靠像素位移/布局轮换） */
+        level = PET_GUARD_ACTIVE;
     } else {
-        dim_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_DIM_MS
-                        : s_link_lost_ms + PET_GUARD_LINK_DIM_MS;
-        off_at = linked ? s_last_activity_ms + PET_GUARD_IDLE_OFF_MS
-                        : s_link_lost_ms + PET_GUARD_LINK_OFF_MS;
-    }
-
-    level = PET_GUARD_ACTIVE;
-    if (now_ms >= off_at) {
-        level = PET_GUARD_OFF;
-    } else if (now_ms >= dim_at) {
-        level = PET_GUARD_DIM;
+        /* 插线但未桥接：不降亮；按最后操作/断连时间 10s 自动熄屏；
+           触摸或按键亮屏会刷新 s_last_activity_ms 重新给 10s 窗口 */
+        int64_t ref = s_last_activity_ms > s_link_lost_ms
+                          ? s_last_activity_ms
+                          : s_link_lost_ms;
+        level = (now_ms >= ref + PET_GUARD_LINK_OFF_MS)
+                    ? PET_GUARD_OFF
+                    : PET_GUARD_ACTIVE;
     }
     if (level != s_level) {
         apply_level(level);

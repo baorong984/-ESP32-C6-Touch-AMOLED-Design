@@ -88,6 +88,11 @@ bool pet_anim_ready(void)
     return s_ready;
 }
 
+uint8_t *pet_anim_buf(void)
+{
+    return s_buf;
+}
+
 void pet_anim_set_action(const char *name)
 {
     const pet_atlas_action_t *action = NULL;

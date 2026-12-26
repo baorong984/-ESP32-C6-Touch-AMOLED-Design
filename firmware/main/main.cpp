@@ -172,8 +172,42 @@ static bool s_toy_mode;
 static bool s_toy_shake_pending;
 static TickType_t s_unplug_since;
 static TickType_t s_toy_last_step;
+static TickType_t s_toy_frame_due;
+static const pet_atlas_action_t *s_toy_shown_act;
+static uint16_t s_toy_frame_idx;
 static pet_meta_t s_meta_pending;
 static bool s_meta_dirty;
+
+static const pet_atlas_action_t *toy_pick_atlas_action(pet_toy_act_t act)
+{
+    const pet_atlas_action_t *a = NULL;
+    switch (act) {
+    case PET_TOY_ACT_RUN_RIGHT:
+        a = pet_atlas_find_action("running-right");
+        if (!a) a = pet_atlas_find_action("running");
+        break;
+    case PET_TOY_ACT_RUN_LEFT:
+        a = pet_atlas_find_action("running-left");
+        if (!a) a = pet_atlas_find_action("running");
+        break;
+    case PET_TOY_ACT_JUMP:
+        a = pet_atlas_find_action("jumping");
+        if (!a) a = pet_atlas_find_action("waving");
+        break;
+    case PET_TOY_ACT_FAILED:
+        a = pet_atlas_find_action("failed");
+        if (!a) a = pet_atlas_find_action("waiting");
+        break;
+    default:
+        break;
+    }
+    if (!a) {
+        a = pet_atlas_find_action("idle");
+    }
+    return a;
+}
+/* BOOT 键（GPIO9）：button 任务上下文只投递动作，主循环持锁执行 */
+static volatile int s_btn_act = -1;
 
 /* 把 QMI8658 原始加速度按当前旋转与镜像映射到屏幕坐标（向右=+X，向下=+Y） */
 static void map_accel_to_screen(int16_t rx, int16_t ry, int rot, uint8_t mirror,
@@ -222,9 +256,14 @@ static void set_toy_mode(bool on)
     s_toy_mode = on;
     s_auto_offline_panel = on;
     s_toy_last_step = xTaskGetTickCount();
+    s_toy_frame_due = 0;
+    s_toy_shown_act = NULL;
+    s_toy_frame_idx = 0;
     s_toy_shake_pending = false;
     s_btn_act = -1;
     s_tap_pending = false;
+    /* 保持用户自己设置的音量（避免 28%/45% 在小喇叭上听不清） */
+    pet_audio_set_volume(s_cfg.vol);
     if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
         pet_ui_set_toy_mode(on);
         Lvgl_unlock();
@@ -676,7 +715,6 @@ static void do_menu_act(int act)
 }
 
 /* BOOT 键（GPIO9）：button 任务上下文只投递动作，主循环持锁执行 */
-static volatile int s_btn_act = -1;
 
 static void on_btn_single(void *handle, void *usr_data)
 {
@@ -920,8 +958,8 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 每 5s 检查 VBUS 拔插：切换电池节能策略与离线重力玩具模式 */
-        if (xTaskGetTickCount() - last_vbus >= pdMS_TO_TICKS(5000)) {
+        /* 每 500ms 检查 VBUS 拔插：插线立刻解锁回正常界面，拔线进入手持重力玩具 */
+        if (xTaskGetTickCount() - last_vbus >= pdMS_TO_TICKS(500)) {
             last_vbus = xTaskGetTickCount();
             bool on_batt = !Axp2101_IsVbusIn();
             if (on_batt != s_on_battery) {
@@ -933,12 +971,19 @@ extern "C" void app_main(void)
                     s_unplug_since = xTaskGetTickCount();
                 } else {
                     s_unplug_since = 0;
+                    if (s_toy_mode) {
+                        set_toy_mode(false);
+                    }
                 }
                 if (!s_toy_mode && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                     pet_ui_set_pomo(&s_pomo);
                     pet_ui_toast(s_on_battery ? "电池模式" : "USB供电");
                     Lvgl_unlock();
                 }
+            }
+            /* 兜底：只要插着 USB 且未在玩具模式误锁，确保随时可下拉菜单 */
+            if (!s_on_battery && s_toy_mode && !shown_connected) {
+                set_toy_mode(false);
             }
         }
 
@@ -973,44 +1018,15 @@ extern "C" void app_main(void)
                     }
                 }
             }
-            if (g == QMI_GESTURE_SHAKE) {
-                if (s_toy_mode) {
-                    s_toy_shake_pending = true;
-                    pet_guard_activity();
-                    if (s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        do_menu_act(PET_UI_ACT_WAKE);
-                        Lvgl_unlock();
-                    }
-                    play_sound_if_allowed(PET_SOUND_TAP);
-                } else {
-                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        if (s_screen_off) {
-                            do_menu_act(PET_UI_ACT_WAKE);
-                        }
-                        pet_anim_play_temp("jumping");
-                        pet_ui_toast("摇一摇");
-                        Lvgl_unlock();
-                    }
-                    play_sound_if_allowed(PET_SOUND_TAP);
-                }
-            } else if (s_cfg.imu_gestures && g == QMI_GESTURE_FLIP_DOWN) {
-                if (!s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                    s_flip_off = true;
-                    do_menu_act(PET_UI_ACT_SCREEN_OFF);
-                    Lvgl_unlock();
-                }
-            } else if (s_cfg.imu_gestures && g == QMI_GESTURE_FLIP_UP) {
-                if (s_flip_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                    do_menu_act(PET_UI_ACT_WAKE);
-                    Lvgl_unlock();
-                }
-            } else if (s_cfg.imu_gestures &&
-                       (g == QMI_GESTURE_TAP || g == QMI_GESTURE_RAISE)) {
+            /* 仅在电池玩具模式下响应摇一摇；插线状态下的全部 IMU 手势已彻底移除 */
+            if (s_toy_mode && g == QMI_GESTURE_SHAKE) {
+                s_toy_shake_pending = true;
                 pet_guard_activity();
                 if (s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                     do_menu_act(PET_UI_ACT_WAKE);
                     Lvgl_unlock();
                 }
+                play_sound_if_allowed(PET_SOUND_TAP);
             }
         }
 
@@ -1213,7 +1229,10 @@ extern "C" void app_main(void)
                 pet_ui_set_pomo(&s_pomo);
                 Lvgl_unlock();
             }
-            set_toy_mode(true);
+            /* 仅在拔线电池模式下自动锁入玩具模式；插线时保持正常界面可下拉 */
+            if (s_on_battery) {
+                set_toy_mode(true);
+            }
         }
 
         if (s_sys_dirty) {
@@ -1293,24 +1312,63 @@ extern "C" void app_main(void)
 
         ui_update_time();
 
-        /* 玩具模式主循环：30fps 局部步进重力小人，跳过桌宠帧/打字/点击 */
+        /* 玩具模式主循环：30fps 物理与朝向翻身 + 按图集 fps 抽帧播放真实桌宠像素版 */
         if (s_toy_mode) {
             TickType_t now = xTaskGetTickCount();
+            bool toy_hit = false;
             if (!s_screen_off && pet_guard_level() != PET_GUARD_OFF &&
-                qmi8658_ready() &&
                 now - s_toy_last_step >= pdMS_TO_TICKS(TOY_STEP_MS)) {
                 uint32_t dt_ms = (uint32_t)((now - s_toy_last_step) * portTICK_PERIOD_MS);
                 s_toy_last_step = now;
                 int16_t rx = 0, ry = 0, rz = 0;
-                if (qmi8658_accel_mg(&rx, &ry, &rz)) {
+                if (qmi8658_ready() && qmi8658_accel_mg(&rx, &ry, &rz)) {
+                    static int16_t s_prev_sx, s_prev_sy;
                     int16_t sx = 0, sy = 0;
                     map_accel_to_screen(rx, ry, s_rot, s_cfg.prism_mirror, &sx, &sy);
+                    /* 明显倾斜/转动视为用户正在手持把玩，重置电池空闲熄屏计时 */
+                    int d = (sx > s_prev_sx ? sx - s_prev_sx : s_prev_sx - sx) +
+                            (sy > s_prev_sy ? sy - s_prev_sy : s_prev_sy - sy);
+                    if (d > 260) {
+                        pet_guard_activity();
+                        s_prev_sx = sx;
+                        s_prev_sy = sy;
+                    }
                     bool shake = s_toy_shake_pending;
                     s_toy_shake_pending = false;
                     if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                         pet_ui_toy_step(sx, sy, shake, dt_ms);
+                        toy_hit = pet_ui_toy_take_hit();
                         Lvgl_unlock();
                     }
+                }
+            }
+            if (toy_hit) {
+                play_sound_if_allowed(PET_SOUND_TAP);
+            }
+            /* 从 Flash 读取真实桌宠动作帧，复用 pet_anim 单帧缓冲降采样成 48x48 像素风 */
+            if (!s_screen_off && pet_guard_level() != PET_GUARD_OFF &&
+                pet_atlas_valid() && now >= s_toy_frame_due) {
+                const pet_atlas_action_t *a = toy_pick_atlas_action(pet_ui_toy_action());
+                if (a && a->count > 0) {
+                    if (a != s_toy_shown_act) {
+                        s_toy_shown_act = a;
+                        s_toy_frame_idx = 0;
+                    }
+                    uint16_t idx = (uint16_t)(a->first + (s_toy_frame_idx % a->count));
+                    s_toy_frame_idx = (uint16_t)((s_toy_frame_idx + 1) % a->count);
+                    uint8_t *buf = pet_anim_buf();
+                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                        if (pet_atlas_read_frame(idx, buf, PET_UI_FRAME_W * PET_UI_FRAME_H * 2) == ESP_OK) {
+                            pet_ui_toy_set_frame(buf);
+                        }
+                        Lvgl_unlock();
+                    }
+                    uint16_t fps = a->fps ? a->fps : 6;
+                    if (fps < 4) fps = 4;
+                    if (fps > 12) fps = 12;
+                    s_toy_frame_due = now + pdMS_TO_TICKS(1000 / fps);
+                } else {
+                    s_toy_frame_due = now + pdMS_TO_TICKS(500);
                 }
             }
             s_tap_pending = false;

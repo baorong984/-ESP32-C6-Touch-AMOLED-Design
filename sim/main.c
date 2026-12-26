@@ -754,34 +754,36 @@ static void guard_checks(void)
 
     t += PET_GUARD_IDLE_DIM_MS;
     pet_guard_tick(t, true);
-    expect(pet_guard_level() == PET_GUARD_DIM && g_brightness == 30 &&
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_brightness == 100 &&
                g_display_on,
-           "空闲 5min：降到 30% 且不熄屏");
+           "插线已桥接 5min：保持设置亮度不降亮");
 
     t += PET_GUARD_IDLE_OFF_MS - PET_GUARD_IDLE_DIM_MS;
     pet_guard_tick(t, true);
-    expect(pet_guard_level() == PET_GUARD_OFF && !g_display_on,
-           "空闲 30min：熄屏");
-
-    pet_guard_activity();
-    pet_guard_tick(t + 1, true);
     expect(pet_guard_level() == PET_GUARD_ACTIVE && g_display_on &&
                g_brightness == 100,
-           "触摸或新状态唤醒：恢复全亮");
+           "插线已桥接 30min：仍保持常亮");
 
     t += 1000;
     pet_guard_tick(t, false);
-    expect(pet_guard_level() == PET_GUARD_ACTIVE, "断连瞬间不降亮");
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_brightness == 100,
+           "断连瞬间不降亮");
 
-    t += PET_GUARD_LINK_DIM_MS;
-    pet_guard_tick(t, false);
-    expect(pet_guard_level() == PET_GUARD_DIM && g_brightness == 30,
-           "断连 30s：降到 30%");
-
-    t += PET_GUARD_LINK_OFF_MS - PET_GUARD_LINK_DIM_MS;
+    t += PET_GUARD_LINK_OFF_MS;
     pet_guard_tick(t, false);
     expect(pet_guard_level() == PET_GUARD_OFF && !g_display_on,
-           "断连 5min：熄屏");
+           "插线未桥接 10s：不降亮直接熄屏");
+
+    pet_guard_activity();
+    pet_guard_tick(t + 1, false);
+    expect(pet_guard_level() == PET_GUARD_ACTIVE && g_display_on &&
+               g_brightness == 100,
+           "断连后触摸/按键唤醒：恢复亮屏并重开 10s 窗口");
+
+    t += 1 + PET_GUARD_LINK_OFF_MS;
+    pet_guard_tick(t, false);
+    expect(pet_guard_level() == PET_GUARD_OFF && !g_display_on,
+           "唤醒后 10s 无操作：再次自动熄屏");
 
     pet_guard_tick(t + 1, true);
     expect(pet_guard_level() == PET_GUARD_ACTIVE && g_display_on,
@@ -1066,7 +1068,7 @@ static void toy_checks(void)
     printf("scenario: gravity toy mode (Plan A)\n");
     pet_ui_set_time("15:18");
 
-    /* 1. 竹宝（叶耳圆球，绿）直立待机 */
+    /* 1. 正立待机（0°） */
     pet_meta_t bamboo = {
         .pet = "bamboo",
         .body = 0x5CE08B,
@@ -1083,10 +1085,11 @@ static void toy_checks(void)
     for (int i = 0; i < 12; i++) {
         pet_ui_toy_step(0, 1000, false, 33);
     }
+    expect(pet_ui_toy_rot90() == 0, "upright rot90 == 0");
     render(RENDER_TICKS);
     dump("30-toy-idle-bamboo");
 
-    /* 2. 猫咪（尖耳，橙）右倾滑行贴壁 */
+    /* 2. 重力向右（90° 贴右墙翻身） */
     pet_meta_t cat = {
         .pet = "cat",
         .body = 0xFFBD6E,
@@ -1097,13 +1100,14 @@ static void toy_checks(void)
         .body_shape = PET_SHAPE_ROUND,
     };
     pet_ui_set_pet_meta(&cat);
-    for (int i = 0; i < 24; i++) {
-        pet_ui_toy_step(780, 620, false, 33);
+    for (int i = 0; i < 28; i++) {
+        pet_ui_toy_step(950, 200, false, 33);
     }
+    expect(pet_ui_toy_rot90() == 1, "right tilt rot90 == 1");
     render(RENDER_TICKS);
     dump("31-toy-slide-cat");
 
-    /* 3. 兔兔（长耳胶囊，粉）倒置惊恐贴顶 */
+    /* 3. 倒置贴顶（180° 完全翻身倒立！） */
     pet_meta_t bunny = {
         .pet = "bunny",
         .body = 0xF4B6D2,
@@ -1114,13 +1118,14 @@ static void toy_checks(void)
         .body_shape = PET_SHAPE_CAPSULE,
     };
     pet_ui_set_pet_meta(&bunny);
-    for (int i = 0; i < 28; i++) {
-        pet_ui_toy_step(-180, -980, false, 33);
+    for (int i = 0; i < 32; i++) {
+        pet_ui_toy_step(-100, -980, false, 33);
     }
+    expect(pet_ui_toy_rot90() == 2, "upside down rot90 == 2");
     render(RENDER_TICKS);
     dump("32-toy-upside-bunny");
 
-    /* 4. 狐狸（尖耳方圆，珊瑚橙）摇晃晕眩 */
+    /* 4. 摇晃弹起晕眩 */
     pet_meta_t fox = {
         .pet = "fox",
         .body = 0xFF8450,

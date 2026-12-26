@@ -1,6 +1,7 @@
 #include "pet_ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef ESP_PLATFORM
@@ -1916,9 +1917,18 @@ void pet_ui_init(void)
     ESP_LOGI(TAG, "BOOTSTEP pet_ui_init leave");
 }
 
+static int s_guard_dx;
+static int s_guard_dy;
+static lv_obj_t *toy_layer;
+
 void pet_ui_set_offset(int dx, int dy)
 {
+    s_guard_dx = dx;
+    s_guard_dy = dy;
     lv_obj_set_pos(root, dx, dy);
+    if (toy_layer) {
+        lv_obj_set_pos(toy_layer, dx, dy);
+    }
     /* 位移后旧位置已经不属于任何对象，必须整屏重绘，否则会留下残影 */
     lv_obj_invalidate(lv_screen_active());
 }
@@ -2761,72 +2771,83 @@ const char *pet_ui_current_pet(void)
 }
 
 /* =========================================================================
- * 离线重力玩具模式（Plan A）：
- * 断开桥接 / 拔线后锁定全屏，仅保留顶部时间与玻璃盒内受重力驱动的 Q 版小人。
- * 按需创建/销毁，未启用时零 LVGL 内存占用；小人仅由轻量图元构成，无需大帧缓冲。
+ * 离线重力玩具模式（像素风真实 PET 版）：
+ * - 直接复用 Flash 里已桥接的真实桌宠图集帧（192x208 RGB565 BE），
+ *   降采样为 48x48 像素风精灵（仅 4.5KB/帧，比原图小 17 倍），
+ *   再以 2x 最近邻整数放大绘制到 96x96 正方形画布，支持零开销的
+ *   0° / 90° / 180° / 270° 瞬时翻身与水平镜像。
+ * - 盒子内背景色与 tools/make_atlas.py 的 DEFAULT_BG (#101010) 完全一致，
+ *   桌宠边缘无缝融合，无矩形底框。
+ * - 全部缓冲与 LVGL 对象均在进入玩具模式时按需分配，退出即释放。
  * ========================================================================= */
 
 #define TOY_BOX_X 28
-#define TOY_BOX_Y 74
+#define TOY_BOX_Y 82
 #define TOY_BOX_W 424
-#define TOY_BOX_H 378
+#define TOY_BOX_H 374
 #define TOY_BOX_RADIUS 38
-#define TOY_BOX_PAD 10
+#define TOY_BOX_PAD 12
 
-#define TOY_PET_W 120
-#define TOY_PET_H 120
-#define TOY_BODY_BASE_W 88
-#define TOY_BODY_BASE_H 82
+#define TOY_SPRITE_SZ 32 /* 32x32 复古像素风源精灵（6x6 从 192x192 居中裁切降采样） */
+#define TOY_SCALE 4      /* 4x 整数放大 → 128x128 醒目大像素块 */
+#define TOY_CANVAS_SZ (TOY_SPRITE_SZ * TOY_SCALE)
+#define TOY_HIT_HALF 44  /* 碰撞盒半宽（比 128x128 透明画布更贴合角色轮廓） */
+#define TOY_SRC_CROP_Y 8 /* 192x208 居中裁切 y=8..199 得到 192x192 */
+#define TOY_BG_RGB565 0x1082u /* #101010 的 RGB565 */
 
-#define TOY_GRAV_SCALE 2.4f     /* mg -> px/s^2 缩放 */
-#define TOY_DAMPING_BASE 0.94f  /* 每 33ms 空气/接触阻尼 */
-#define TOY_RESTITUTION 0.44f   /* 撞墙弹性系数 */
-#define TOY_BONK_SPEED 240.0f   /* 触发撞墙表情的速度阈值 px/s */
+/* 坦克大战风格障碍方块（相对 toy_box 左上角坐标） */
+#define TOY_BRICK_COUNT 4
+typedef struct {
+    int16_t x, y, w, h;
+    bool steel; /* true=钢块 false=红砖 */
+} toy_brick_t;
 
-typedef enum {
-    TOY_ACT_IDLE = 0,
-    TOY_ACT_SLIDE,
-    TOY_ACT_WALL,
-    TOY_ACT_UPSIDE,
-    TOY_ACT_BONK,
-    TOY_ACT_DIZZY,
-} toy_act_t;
+static const toy_brick_t kToyBricks[TOY_BRICK_COUNT] = {
+    {  56, 100, 40, 40, false }, /* 左上红砖 */
+    { 328, 100, 40, 40, false }, /* 右上红砖 */
+    {  56, 232, 40, 40, true  }, /* 左下钢块 */
+    { 328, 232, 40, 40, true  }, /* 右下钢块 */
+};
+
+#define TOY_GRAV_SCALE 2.5f
+#define TOY_DAMPING_BASE 0.94f
+#define TOY_RESTITUTION 0.48f
+#define TOY_BONK_SPEED 260.0f
+#define TOY_SETTLE_SPEED 45.0f /* 低于该速度直接停稳，防止贴墙微震 */
+#define TOY_AXIS_HYST 140 /* 重力主轴切换迟滞（mg），防 45° 临界抖动 */
 
 static pet_meta_t s_pet_meta;
 static bool s_has_explicit_meta;
 
-static lv_obj_t *toy_layer;
 static lv_obj_t *toy_time_lbl;
 static lv_obj_t *toy_box;
 static lv_obj_t *toy_shadow;
-static lv_obj_t *toy_pet;
-static lv_obj_t *toy_ear_l;
-static lv_obj_t *toy_ear_r;
-static lv_obj_t *toy_foot_l;
-static lv_obj_t *toy_foot_r;
-static lv_obj_t *toy_body;
-static lv_obj_t *toy_belly;
-static lv_obj_t *toy_cheek_l;
-static lv_obj_t *toy_cheek_r;
-static lv_obj_t *toy_eye_l;
-static lv_obj_t *toy_eye_r;
-static lv_obj_t *toy_shine_l;
-static lv_obj_t *toy_shine_r;
-static lv_obj_t *toy_mouth;
+static lv_obj_t *toy_img;
 static lv_obj_t *toy_emote;
 
-/* 物理状态（坐标相对盒子中心，px；速度 px/s） */
+static uint32_t s_toy_shake_ms;
+static uint32_t s_toy_hit_cd_ms;
+static bool s_toy_hit_pending;
+static bool s_toy_border_flashed;
+
+/* 按需分配的 48x48 像素精灵缓存（RGB565 BE 4.5KB）与 96x96 输出画布（18KB） */
+static uint16_t *s_toy_sprite; /* 存储主机序 uint16 RGB565，便于快速旋转渲染 */
+static uint8_t *s_toy_canvas;  /* RGB565_SWAPPED（高位字节在前）供 LVGL 直读 */
+static lv_image_dsc_t s_toy_dsc;
+static bool s_toy_has_sprite;
+
+/* 物理与动作状态 */
 static float s_toy_px;
 static float s_toy_py;
 static float s_toy_vx;
 static float s_toy_vy;
-static float s_toy_squash_x; /* -1..+1：负=压扁宽，正=压窄高 */
+static int s_toy_rot90;        /* 0=正立 1=重力向右 2=倒立 3=重力向左 */
+static bool s_toy_flip_x;      /* 水平镜像（左跑或朝向切换） */
+static pet_toy_act_t s_toy_act = PET_TOY_ACT_IDLE;
 static uint32_t s_toy_bonk_ms;
 static uint32_t s_toy_dizzy_ms;
 static uint32_t s_toy_clock_ms;
 static uint32_t s_toy_rng = 0x13579BDFu;
-static toy_act_t s_toy_act = TOY_ACT_IDLE;
-static bool s_toy_blinking;
 
 static uint32_t toy_rand(void)
 {
@@ -2838,21 +2859,23 @@ static uint32_t toy_rand(void)
     return x;
 }
 
-static uint32_t toy_shade_color(uint32_t rgb, int pct)
+static uint16_t rgb888_to_565(uint32_t rgb)
 {
-    int r = (int)((rgb >> 16) & 0xFF) * pct / 100;
-    int g = (int)((rgb >> 8) & 0xFF) * pct / 100;
-    int b = (int)(rgb & 0xFF) * pct / 100;
-    if (r > 255) r = 255;
-    if (g > 255) g = 255;
-    if (b > 255) b = 255;
-    if (r < 0) r = 0;
-    if (g < 0) g = 0;
-    if (b < 0) b = 0;
-    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    uint16_t r = (uint16_t)((rgb >> 16) & 0xFF);
+    uint16_t g = (uint16_t)((rgb >> 8) & 0xFF);
+    uint16_t b = (uint16_t)(rgb & 0xFF);
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-/* 当主机尚未推送 pet.meta 时，按当前皮肤名生成一组和谐的默认配色与耳型 */
+static bool toy_is_bg565(uint16_t px)
+{
+    /* 与 #101010 (0x1082) 足够接近即视为透明背景 */
+    int r = (int)((px >> 11) & 0x1F);
+    int g = (int)((px >> 5) & 0x3F);
+    int b = (int)(px & 0x1F);
+    return (r <= 4 && g <= 8 && b <= 4);
+}
+
 static void toy_fill_default_meta(pet_meta_t *out, const char *pet_name)
 {
     static const struct {
@@ -2875,7 +2898,13 @@ static void toy_fill_default_meta(pet_meta_t *out, const char *pet_name)
     };
 
     memset(out, 0, sizeof(*out));
-    snprintf(out->pet, sizeof(out->pet), "%s", pet_name ? pet_name : "");
+    if (pet_name) {
+        size_t n = strlen(pet_name);
+        if (n >= sizeof(out->pet)) {
+            n = sizeof(out->pet) - 1;
+        }
+        memcpy(out->pet, pet_name, n);
+    }
 
     if (pet_name && pet_name[0]) {
         for (size_t i = 0; i < sizeof(kPresets) / sizeof(kPresets[0]); i++) {
@@ -2891,7 +2920,6 @@ static void toy_fill_default_meta(pet_meta_t *out, const char *pet_name)
         }
     }
 
-    /* 未知皮肤名：稳定好看的默认薄荷青圆耳小人 */
     out->body = 0x76D9FF;
     out->accent = 0xE8F8FF;
     out->eye = 0x12222C;
@@ -2907,219 +2935,172 @@ static void toy_ensure_meta(void)
     }
 }
 
+/* 没有图集时的像素风兜底小人（画进 32x32，同样支持 4 向翻转） */
+static void toy_draw_fallback_sprite(void)
+{
+    if (!s_toy_sprite) {
+        return;
+    }
+    uint16_t bg = TOY_BG_RGB565;
+    uint16_t body = rgb888_to_565(s_pet_meta.body ? s_pet_meta.body : 0x5CE08B);
+    uint16_t acc = rgb888_to_565(s_pet_meta.accent ? s_pet_meta.accent : 0xD8FDE4);
+    uint16_t eye = rgb888_to_565(s_pet_meta.eye ? s_pet_meta.eye : 0x12261B);
+    uint16_t cheek = rgb888_to_565(0xFF8FA3);
+    uint16_t white = 0xFFFFu;
+
+    for (int i = 0; i < TOY_SPRITE_SZ * TOY_SPRITE_SZ; i++) {
+        s_toy_sprite[i] = bg;
+    }
+    /* 圆润小身体 */
+    for (int y = 9; y <= 26; y++) {
+        for (int x = 7; x <= 24; x++) {
+            int dx = x - 16;
+            int dy = y - 18;
+            if (dx * dx + dy * dy <= 9 * 9) {
+                s_toy_sprite[y * TOY_SPRITE_SZ + x] = body;
+            }
+        }
+    }
+    /* 耳朵 */
+    for (int y = 4; y <= 11; y++) {
+        for (int x = 9; x <= 13; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = body;
+        }
+        for (int x = 18; x <= 22; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = body;
+        }
+    }
+    /* 肚皮 */
+    for (int y = 19; y <= 24; y++) {
+        for (int x = 12; x <= 19; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = acc;
+        }
+    }
+    /* 小脚 */
+    for (int y = 26; y <= 28; y++) {
+        for (int x = 10; x <= 13; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = acc;
+        }
+        for (int x = 18; x <= 21; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = acc;
+        }
+    }
+    /* 眼睛 + 高光 + 腮红 */
+    for (int y = 14; y <= 18; y++) {
+        for (int x = 11; x <= 13; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = eye;
+        }
+        for (int x = 18; x <= 20; x++) {
+            s_toy_sprite[y * TOY_SPRITE_SZ + x] = eye;
+        }
+    }
+    s_toy_sprite[14 * TOY_SPRITE_SZ + 12] = white;
+    s_toy_sprite[14 * TOY_SPRITE_SZ + 19] = white;
+    s_toy_sprite[18 * TOY_SPRITE_SZ + 9] = cheek;
+    s_toy_sprite[18 * TOY_SPRITE_SZ + 10] = cheek;
+    s_toy_sprite[18 * TOY_SPRITE_SZ + 21] = cheek;
+    s_toy_sprite[18 * TOY_SPRITE_SZ + 22] = cheek;
+    /* 小嘴 */
+    s_toy_sprite[19 * TOY_SPRITE_SZ + 15] = eye;
+    s_toy_sprite[19 * TOY_SPRITE_SZ + 16] = eye;
+}
+
+/* 在 32x32 精灵坐标系的右上角叠加 3x7 像素风 ! / ? 符号，随人物一起旋转，永远朝上 */
+static void toy_plot_pixel_scaled(int dx, int dy, uint16_t px)
+{
+    if (dx < 0 || dx >= TOY_SPRITE_SZ || dy < 0 || dy >= TOY_SPRITE_SZ) {
+        return;
+    }
+    uint8_t hi = (uint8_t)(px >> 8);
+    uint8_t lo = (uint8_t)(px & 0xFF);
+    int ox = dx * TOY_SCALE;
+    int oy = dy * TOY_SCALE;
+    for (int by = 0; by < TOY_SCALE; by++) {
+        size_t row = (size_t)(oy + by) * TOY_CANVAS_SZ * 2;
+        for (int bx = 0; bx < TOY_SCALE; bx++) {
+            size_t off = row + (size_t)(ox + bx) * 2;
+            s_toy_canvas[off] = hi;
+            s_toy_canvas[off + 1] = lo;
+        }
+    }
+}
+
+static void toy_map_rot(int ix, int iy, int rot, int *dx, int *dy)
+{
+    /* rot: 0=正立(时间在上,重力+Y)
+            1=逆时针90°(时间在左,重力+X,头朝左脚朝右)
+            2=倒立180°(时间在下,重力-Y,头朝下脚朝上)
+            3=顺时针90°(时间在右,重力-X,头朝右脚朝左) */
+    switch (rot & 3) {
+    case 1:
+        *dx = iy;
+        *dy = TOY_SPRITE_SZ - 1 - ix;
+        break;
+    case 2:
+        *dx = TOY_SPRITE_SZ - 1 - ix;
+        *dy = TOY_SPRITE_SZ - 1 - iy;
+        break;
+    case 3:
+        *dx = TOY_SPRITE_SZ - 1 - iy;
+        *dy = ix;
+        break;
+    default:
+        *dx = ix;
+        *dy = iy;
+        break;
+    }
+}
+
+/* 将 32x32 精灵按 rot90 (0/1/2/3) + flip_x 以 4x 最近邻放大写入 128x128 画布 */
+static void toy_render_sprite(void)
+{
+    if (!s_toy_sprite || !s_toy_canvas || !toy_img) {
+        return;
+    }
+
+    int rot = s_toy_rot90 & 3;
+    bool fx = s_toy_flip_x;
+
+    for (int sy = 0; sy < TOY_SPRITE_SZ; sy++) {
+        for (int sx = 0; sx < TOY_SPRITE_SZ; sx++) {
+            int ix = fx ? (TOY_SPRITE_SZ - 1 - sx) : sx;
+            int iy = sy;
+            int dx, dy;
+            toy_map_rot(ix, iy, rot, &dx, &dy);
+            uint16_t px = s_toy_sprite[sy * TOY_SPRITE_SZ + sx];
+            toy_plot_pixel_scaled(dx, dy, px);
+        }
+    }
+
+    /* 像素风 ! / ? 角标（画在角色自己的右上角，随角色一起旋转，在人眼中永远是正的） */
+    int emote_kind = (s_toy_dizzy_ms > 0) ? 2 : ((s_toy_bonk_ms > 0 || rot == 2) ? 1 : 0);
+    if (emote_kind != 0) {
+        static const uint8_t kBang[5] = { 0x02, 0x02, 0x02, 0x00, 0x02 };
+        static const uint8_t kQues[5] = { 0x07, 0x01, 0x03, 0x00, 0x02 };
+        const uint8_t *glyph = (emote_kind == 2) ? kQues : kBang;
+        uint16_t col = rgb888_to_565(COLOR_WAITING);
+        for (int gy = 0; gy < 5; gy++) {
+            for (int gx = 0; gx < 3; gx++) {
+                if (glyph[gy] & (1 << (2 - gx))) {
+                    int dx, dy;
+                    toy_map_rot(27 + gx, 1 + gy, rot, &dx, &dy);
+                    toy_plot_pixel_scaled(dx, dy, col);
+                }
+            }
+        }
+    }
+
+    s_toy_dsc.data = s_toy_canvas;
+    lv_image_set_src(toy_img, &s_toy_dsc);
+    lv_obj_invalidate(toy_img);
+}
+
 static void toy_update_time_label(void)
 {
     if (!toy_time_lbl) {
         return;
     }
-    if (s_clock_hhmm[0]) {
-        lv_label_set_text(toy_time_lbl, s_clock_hhmm);
-    } else {
-        lv_label_set_text(toy_time_lbl, "--:--");
-    }
-}
-
-static lv_obj_t *toy_make_rect(lv_obj_t *parent, int w, int h, int radius,
-                               uint32_t color, lv_opa_t opa)
-{
-    lv_obj_t *obj = lv_obj_create(parent);
-    lv_obj_remove_style_all(obj);
-    lv_obj_set_size(obj, w, h);
-    lv_obj_set_style_radius(obj, radius, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(color), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(obj, opa, LV_PART_MAIN);
-    lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    return obj;
-}
-
-static void toy_apply_meta_style(void)
-{
-    if (!toy_layer) {
-        return;
-    }
-    toy_ensure_meta();
-
-    lv_color_t body_col = lv_color_hex(s_pet_meta.body);
-    lv_color_t accent_col = lv_color_hex(s_pet_meta.accent);
-    lv_color_t eye_col = lv_color_hex(s_pet_meta.eye);
-    lv_color_t rim_col = lv_color_hex(s_pet_meta.rim ? s_pet_meta.rim : s_pet_meta.body);
-    lv_color_t border_col = lv_color_hex(toy_shade_color(s_pet_meta.body, 118));
-
-    lv_obj_set_style_border_color(toy_box, rim_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_body, body_col, LV_PART_MAIN);
-    lv_obj_set_style_border_color(toy_body, border_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_belly, accent_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_foot_l, lv_color_hex(toy_shade_color(s_pet_meta.body, 72)), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_foot_r, lv_color_hex(toy_shade_color(s_pet_meta.body, 72)), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_eye_l, eye_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_eye_r, eye_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_mouth, eye_col, LV_PART_MAIN);
-
-    /* 耳朵 / 头饰形态 */
-    uint8_t ear = s_pet_meta.ear_style;
-    lv_color_t ear_col = (ear == PET_EAR_LEAF)
-                             ? lv_color_hex(toy_shade_color(s_pet_meta.body, 82))
-                             : body_col;
-    lv_obj_set_style_bg_color(toy_ear_l, ear_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_ear_r, ear_col, LV_PART_MAIN);
-    lv_obj_set_style_border_color(toy_ear_l, accent_col, LV_PART_MAIN);
-    lv_obj_set_style_border_color(toy_ear_r, accent_col, LV_PART_MAIN);
-
-    if (ear == PET_EAR_POINTY) {
-        lv_obj_set_size(toy_ear_l, 24, 30);
-        lv_obj_set_size(toy_ear_r, 24, 30);
-        lv_obj_set_style_radius(toy_ear_l, 8, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_ear_r, 8, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
-        lv_obj_set_pos(toy_ear_l, 18, 6);
-        lv_obj_set_pos(toy_ear_r, 78, 6);
-    } else if (ear == PET_EAR_LONG) {
-        lv_obj_set_size(toy_ear_l, 22, 46);
-        lv_obj_set_size(toy_ear_r, 22, 46);
-        lv_obj_set_style_radius(toy_ear_l, 11, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_ear_r, 11, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
-        lv_obj_set_pos(toy_ear_l, 26, 0);
-        lv_obj_set_pos(toy_ear_r, 72, 0);
-    } else if (ear == PET_EAR_LEAF) {
-        lv_obj_set_size(toy_ear_l, 18, 30);
-        lv_obj_set_size(toy_ear_r, 15, 24);
-        lv_obj_set_style_radius(toy_ear_l, 9, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_ear_r, 8, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_l, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_r, 0, LV_PART_MAIN);
-        lv_obj_set_pos(toy_ear_l, 42, 0);
-        lv_obj_set_pos(toy_ear_r, 64, 5);
-    } else {
-        /* PET_EAR_ROUND */
-        lv_obj_set_size(toy_ear_l, 28, 28);
-        lv_obj_set_size(toy_ear_r, 28, 28);
-        lv_obj_set_style_radius(toy_ear_l, 14, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_ear_r, 14, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
-        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
-        lv_obj_set_pos(toy_ear_l, 14, 10);
-        lv_obj_set_pos(toy_ear_r, 78, 10);
-    }
-
-    /* 体型 */
-    int bw = TOY_BODY_BASE_W;
-    int bh = TOY_BODY_BASE_H;
-    int br = 41;
-    if (s_pet_meta.body_shape == PET_SHAPE_SQUIRCLE) {
-        bw = 88;
-        bh = 80;
-        br = 26;
-    } else if (s_pet_meta.body_shape == PET_SHAPE_CAPSULE) {
-        bw = 74;
-        bh = 90;
-        br = 37;
-    }
-    lv_obj_set_size(toy_body, bw, bh);
-    lv_obj_set_style_radius(toy_body, br, LV_PART_MAIN);
-    lv_obj_set_pos(toy_body, (TOY_PET_W - bw) / 2, 26);
-}
-
-static void toy_apply_expression(toy_act_t act, int eye_dx, int eye_dy)
-{
-    int base_lx = 36 + eye_dx;
-    int base_rx = 72 + eye_dx;
-    int base_y = 54 + eye_dy;
-
-    lv_obj_set_style_bg_opa(toy_mouth, LV_OPA_COVER, LV_PART_MAIN);
-
-    if (act == TOY_ACT_BONK || act == TOY_ACT_DIZZY) {
-        /* 撞墙/摇晕：扁眯眼 + 圆小嘴 + !/? 气泡（不用旋转，避免离屏层分配） */
-        lv_obj_set_size(toy_eye_l, 15, 5);
-        lv_obj_set_size(toy_eye_r, 15, 5);
-        lv_obj_set_style_radius(toy_eye_l, 3, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_eye_r, 3, LV_PART_MAIN);
-        lv_obj_set_pos(toy_eye_l, base_lx - 1, base_y + 5);
-        lv_obj_set_pos(toy_eye_r, base_rx - 1, base_y + 5);
-        lv_obj_set_hidden(toy_shine_l, true);
-        lv_obj_set_hidden(toy_shine_r, true);
-
-        lv_obj_set_size(toy_mouth, 12, 10);
-        lv_obj_set_style_radius(toy_mouth, 6, LV_PART_MAIN);
-        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 20);
-
-        lv_label_set_text(toy_emote, act == TOY_ACT_DIZZY ? "?" : "!");
-        lv_obj_set_hidden(toy_emote, false);
-        lv_obj_set_pos(toy_emote, 102, 4);
-        lv_obj_move_foreground(toy_emote);
-    } else if (act == TOY_ACT_UPSIDE) {
-        /* 倒置惊恐：圆睁大眼 + 大 O 嘴 + ! */
-        lv_obj_set_size(toy_eye_l, 13, 13);
-        lv_obj_set_size(toy_eye_r, 13, 13);
-        lv_obj_set_style_radius(toy_eye_l, 7, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_eye_r, 7, LV_PART_MAIN);
-        lv_obj_set_pos(toy_eye_l, base_lx - 1, base_y - 1);
-        lv_obj_set_pos(toy_eye_r, base_rx - 1, base_y - 1);
-        lv_obj_set_hidden(toy_shine_l, false);
-        lv_obj_set_hidden(toy_shine_r, false);
-        lv_obj_set_pos(toy_shine_l, 2, 2);
-        lv_obj_set_pos(toy_shine_r, 2, 2);
-
-        lv_obj_set_size(toy_mouth, 13, 13);
-        lv_obj_set_style_radius(toy_mouth, 7, LV_PART_MAIN);
-        lv_obj_set_pos(toy_mouth, 53 + eye_dx, base_y + 18);
-
-        lv_label_set_text(toy_emote, "!");
-        lv_obj_set_hidden(toy_emote, false);
-        lv_obj_set_pos(toy_emote, 96, 10);
-    } else if (s_toy_blinking && act == TOY_ACT_IDLE) {
-        /* 眨眼 */
-        lv_obj_set_size(toy_eye_l, 13, 3);
-        lv_obj_set_size(toy_eye_r, 13, 3);
-        lv_obj_set_style_radius(toy_eye_l, 2, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_eye_r, 2, LV_PART_MAIN);
-        lv_obj_set_pos(toy_eye_l, base_lx, base_y + 6);
-        lv_obj_set_pos(toy_eye_r, base_rx, base_y + 6);
-        lv_obj_set_hidden(toy_shine_l, true);
-        lv_obj_set_hidden(toy_shine_r, true);
-
-        lv_obj_set_size(toy_mouth, 12, 4);
-        lv_obj_set_style_radius(toy_mouth, 2, LV_PART_MAIN);
-        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 21);
-        lv_obj_set_hidden(toy_emote, true);
-    } else if (act == TOY_ACT_SLIDE || act == TOY_ACT_WALL) {
-        /* 滑行 / 贴墙：眼睛看向重力方向 + 小圆嘴 */
-        lv_obj_set_size(toy_eye_l, 12, 14);
-        lv_obj_set_size(toy_eye_r, 12, 14);
-        lv_obj_set_style_radius(toy_eye_l, 6, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_eye_r, 6, LV_PART_MAIN);
-        lv_obj_set_pos(toy_eye_l, base_lx, base_y);
-        lv_obj_set_pos(toy_eye_r, base_rx, base_y);
-        lv_obj_set_hidden(toy_shine_l, false);
-        lv_obj_set_hidden(toy_shine_r, false);
-        lv_obj_set_pos(toy_shine_l, 3, 2);
-        lv_obj_set_pos(toy_shine_r, 3, 2);
-
-        lv_obj_set_size(toy_mouth, act == TOY_ACT_WALL ? 10 : 8,
-                        act == TOY_ACT_WALL ? 9 : 7);
-        lv_obj_set_style_radius(toy_mouth, 5, LV_PART_MAIN);
-        lv_obj_set_pos(toy_mouth, 56 + eye_dx, base_y + 19);
-        lv_obj_set_hidden(toy_emote, true);
-    } else {
-        /* 正常待机 */
-        lv_obj_set_size(toy_eye_l, 11, 15);
-        lv_obj_set_size(toy_eye_r, 11, 15);
-        lv_obj_set_style_radius(toy_eye_l, 6, LV_PART_MAIN);
-        lv_obj_set_style_radius(toy_eye_r, 6, LV_PART_MAIN);
-        lv_obj_set_pos(toy_eye_l, base_lx, base_y);
-        lv_obj_set_pos(toy_eye_r, base_rx, base_y);
-        lv_obj_set_hidden(toy_shine_l, false);
-        lv_obj_set_hidden(toy_shine_r, false);
-        lv_obj_set_pos(toy_shine_l, 3, 3);
-        lv_obj_set_pos(toy_shine_r, 3, 3);
-
-        lv_obj_set_size(toy_mouth, 12, 4);
-        lv_obj_set_style_radius(toy_mouth, 2, LV_PART_MAIN);
-        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 21);
-        lv_obj_set_hidden(toy_emote, true);
-    }
+    lv_label_set_text(toy_time_lbl, s_clock_hhmm[0] ? s_clock_hhmm : "--:--");
 }
 
 static void toy_noop_event_cb(lv_event_t *e)
@@ -3130,29 +3111,93 @@ static void toy_noop_event_cb(lv_event_t *e)
 
 static void toy_destroy(void)
 {
-    if (!toy_layer) {
-        return;
+    if (toy_layer) {
+        lv_obj_delete(toy_layer);
+        toy_layer = NULL;
+        toy_time_lbl = NULL;
+        toy_box = NULL;
+        toy_shadow = NULL;
+        toy_img = NULL;
+        toy_emote = NULL;
     }
-    lv_obj_delete(toy_layer);
-    toy_layer = NULL;
-    toy_time_lbl = NULL;
-    toy_box = NULL;
-    toy_shadow = NULL;
-    toy_pet = NULL;
-    toy_ear_l = NULL;
-    toy_ear_r = NULL;
-    toy_foot_l = NULL;
-    toy_foot_r = NULL;
-    toy_body = NULL;
-    toy_belly = NULL;
-    toy_cheek_l = NULL;
-    toy_cheek_r = NULL;
-    toy_eye_l = NULL;
-    toy_eye_r = NULL;
-    toy_shine_l = NULL;
-    toy_shine_r = NULL;
-    toy_mouth = NULL;
-    toy_emote = NULL;
+    if (s_toy_sprite) {
+        free(s_toy_sprite);
+        s_toy_sprite = NULL;
+    }
+    if (s_toy_canvas) {
+        free(s_toy_canvas);
+        s_toy_canvas = NULL;
+    }
+    s_toy_has_sprite = false;
+}
+
+static lv_obj_t *toy_build_brick(lv_obj_t *parent, const toy_brick_t *b)
+{
+    lv_obj_t *blk = lv_obj_create(parent);
+    lv_obj_remove_style_all(blk);
+    lv_obj_set_pos(blk, b->x, b->y);
+    lv_obj_set_size(blk, b->w, b->h);
+    lv_obj_clear_flag(blk, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    if (b->steel) {
+        /* 坦克大战钢块：外框灰 + 中间亮银凹槽 */
+        lv_obj_set_style_bg_color(blk, lv_color_hex(0x6E7B88), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(blk, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(blk, 2, LV_PART_MAIN);
+        lv_obj_set_style_border_color(blk, lv_color_hex(0x2E353D), LV_PART_MAIN);
+
+        lv_obj_t *inner = lv_obj_create(blk);
+        lv_obj_remove_style_all(inner);
+        lv_obj_set_pos(inner, 8, 8);
+        lv_obj_set_size(inner, b->w - 16, b->h - 16);
+        lv_obj_set_style_bg_color(inner, lv_color_hex(0xB8C4D0), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(inner, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(inner, 2, LV_PART_MAIN);
+        lv_obj_set_style_border_color(inner, lv_color_hex(0xE2EAF2), LV_PART_MAIN);
+        lv_obj_clear_flag(inner, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        /* 坦克大战红砖：陶土红底 + 深色灰浆横竖缝 + 顶边高光 */
+        lv_obj_set_style_bg_color(blk, lv_color_hex(0xBA5A3A), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(blk, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(blk, 2, LV_PART_MAIN);
+        lv_obj_set_style_border_color(blk, lv_color_hex(0x2E150E), LV_PART_MAIN);
+
+        /* 中间横缝 */
+        lv_obj_t *h1 = lv_obj_create(blk);
+        lv_obj_remove_style_all(h1);
+        lv_obj_set_pos(h1, 0, b->h / 2 - 1);
+        lv_obj_set_size(h1, b->w, 3);
+        lv_obj_set_style_bg_color(h1, lv_color_hex(0x2E150E), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(h1, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_clear_flag(h1, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+        /* 上排竖缝（居中） */
+        lv_obj_t *v1 = lv_obj_create(blk);
+        lv_obj_remove_style_all(v1);
+        lv_obj_set_pos(v1, b->w / 2 - 1, 0);
+        lv_obj_set_size(v1, 3, b->h / 2);
+        lv_obj_set_style_bg_color(v1, lv_color_hex(0x2E150E), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(v1, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_clear_flag(v1, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+        /* 下排竖缝（错开四分之一） */
+        lv_obj_t *v2 = lv_obj_create(blk);
+        lv_obj_remove_style_all(v2);
+        lv_obj_set_pos(v2, b->w / 4 - 1, b->h / 2);
+        lv_obj_set_size(v2, 3, b->h / 2);
+        lv_obj_set_style_bg_color(v2, lv_color_hex(0x2E150E), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(v2, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_clear_flag(v2, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *v3 = lv_obj_create(blk);
+        lv_obj_remove_style_all(v3);
+        lv_obj_set_pos(v3, b->w * 3 / 4 - 1, b->h / 2);
+        lv_obj_set_size(v3, 3, b->h / 2);
+        lv_obj_set_style_bg_color(v3, lv_color_hex(0x2E150E), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(v3, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_clear_flag(v3, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    }
+    return blk;
 }
 
 static void toy_ensure(void)
@@ -3162,114 +3207,108 @@ static void toy_ensure(void)
     }
     toy_ensure_meta();
 
-    /* 挂在 active screen 最顶层：盖住 root 与 pull_strip，吞掉全部触摸 */
+    s_toy_sprite = (uint16_t *)malloc((size_t)TOY_SPRITE_SZ * TOY_SPRITE_SZ * sizeof(uint16_t));
+    s_toy_canvas = (uint8_t *)malloc((size_t)TOY_CANVAS_SZ * TOY_CANVAS_SZ * 2);
+    if (!s_toy_sprite || !s_toy_canvas) {
+        toy_destroy();
+        return;
+    }
+
+    s_toy_dsc.header.cf = LV_COLOR_FORMAT_RGB565_SWAPPED;
+    s_toy_dsc.header.w = TOY_CANVAS_SZ;
+    s_toy_dsc.header.h = TOY_CANVAS_SZ;
+    s_toy_dsc.data_size = (uint32_t)TOY_CANVAS_SZ * TOY_CANVAS_SZ * 2;
+    s_toy_dsc.data = s_toy_canvas;
+
+    /* 挂在 active screen 最顶层：盖住 root 与 pull_strip，同步跟随防烧屏位移 */
     toy_layer = lv_obj_create(lv_screen_active());
     lv_obj_remove_style_all(toy_layer);
     lv_obj_set_size(toy_layer, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
-    lv_obj_set_pos(toy_layer, 0, 0);
+    lv_obj_set_pos(toy_layer, s_guard_dx, s_guard_dy);
     lv_obj_set_style_bg_color(toy_layer, lv_color_black(), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(toy_layer, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_add_flag(toy_layer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(toy_layer, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(toy_layer, toy_noop_event_cb, LV_EVENT_ALL, NULL);
 
-    /* 顶部时间（唯一保留的系统信息，用含冒号的 noto_24 居中干净显示） */
+    /* 顶部大号时间（直接复用已内置 0-9 : - 的 68px 思源黑体！） */
     toy_time_lbl = lv_label_create(toy_layer);
-    lv_obj_set_style_text_font(toy_time_lbl, &noto_24, LV_PART_MAIN);
+    lv_obj_set_style_text_font(toy_time_lbl, &noto_prism_68, LV_PART_MAIN);
     lv_obj_set_style_text_color(toy_time_lbl, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
     lv_obj_set_style_text_align(toy_time_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_width(toy_time_lbl, 200);
-    lv_obj_set_pos(toy_time_lbl, (PET_UI_SCREEN_W - 200) / 2, 24);
+    lv_obj_set_width(toy_time_lbl, 300);
+    lv_obj_set_pos(toy_time_lbl, (PET_UI_SCREEN_W - 300) / 2, 4);
     toy_update_time_label();
 
-    /* 玻璃盒腔体 */
+    /* 玻璃盒腔体：底色严格等于 #101010 (STAGE_COLOR)，真实桌宠帧无缝融入 */
     toy_box = lv_obj_create(toy_layer);
     lv_obj_remove_style_all(toy_box);
     lv_obj_set_pos(toy_box, TOY_BOX_X, TOY_BOX_Y);
     lv_obj_set_size(toy_box, TOY_BOX_W, TOY_BOX_H);
     lv_obj_set_style_radius(toy_box, TOY_BOX_RADIUS, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toy_box, lv_color_hex(0x0B0C10), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_box, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(toy_box, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(toy_box, 3, LV_PART_MAIN);
     lv_obj_set_style_border_opa(toy_box, LV_OPA_60, LV_PART_MAIN);
-    lv_obj_set_style_border_color(toy_box, lv_color_hex(s_pet_meta.rim), LV_PART_MAIN);
+    lv_obj_set_style_border_color(toy_box, lv_color_hex(s_pet_meta.rim ? s_pet_meta.rim : 0x5CE08B), LV_PART_MAIN);
     lv_obj_clear_flag(toy_box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 盒子内部顶部细高光条，增强玻璃盒子质感 */
-    lv_obj_t *glint = toy_make_rect(toy_box, TOY_BOX_W - 110, 2, 1, 0xFFFFFF, LV_OPA_20);
+    /* 盒子内部顶部细高光条，增强玻璃感 */
+    lv_obj_t *glint = lv_obj_create(toy_box);
+    lv_obj_remove_style_all(glint);
+    lv_obj_set_size(glint, TOY_BOX_W - 110, 2);
     lv_obj_set_pos(glint, 55, 8);
+    lv_obj_set_style_radius(glint, 1, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(glint, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(glint, LV_OPA_20, LV_PART_MAIN);
+    lv_obj_clear_flag(glint, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 小人脚下/靠墙柔和投影 */
-    toy_shadow = toy_make_rect(toy_box, 72, 16, 8, 0x000000, LV_OPA_50);
-    lv_obj_set_pos(toy_shadow, (TOY_BOX_W - 72) / 2, TOY_BOX_H - 28);
+    /* 贴墙柔和阴影（在最底层） */
+    toy_shadow = lv_obj_create(toy_box);
+    lv_obj_remove_style_all(toy_shadow);
+    lv_obj_set_size(toy_shadow, 68, 12);
+    lv_obj_set_style_radius(toy_shadow, 6, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_shadow, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(toy_shadow, LV_OPA_50, LV_PART_MAIN);
+    lv_obj_clear_flag(toy_shadow, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 小人容器（局部重绘只更新这个 120x120 区域附近） */
-    toy_pet = lv_obj_create(toy_box);
-    lv_obj_remove_style_all(toy_pet);
-    lv_obj_set_size(toy_pet, TOY_PET_W, TOY_PET_H);
-    lv_obj_clear_flag(toy_pet, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_style_transform_pivot_x(toy_pet, TOY_PET_W / 2, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_y(toy_pet, TOY_PET_H / 2, LV_PART_MAIN);
+    /* 128x128 像素风桌宠画布（放在方块之前，空余透明角永远不会遮挡红砖/钢块） */
+    toy_img = lv_image_create(toy_box);
+    lv_obj_set_size(toy_img, TOY_CANVAS_SZ, TOY_CANVAS_SZ);
+    lv_obj_clear_flag(toy_img, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
-    toy_ear_l = toy_make_rect(toy_pet, 28, 28, 14, s_pet_meta.body, LV_OPA_COVER);
-    toy_ear_r = toy_make_rect(toy_pet, 28, 28, 14, s_pet_meta.body, LV_OPA_COVER);
-    lv_obj_set_style_transform_pivot_x(toy_ear_l, 14, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_y(toy_ear_l, 22, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_x(toy_ear_r, 14, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_y(toy_ear_r, 22, LV_PART_MAIN);
+    /* 坦克大战风格方块障碍物（渲染在画布之上，边缘锐利不遮挡） */
+    for (int i = 0; i < TOY_BRICK_COUNT; i++) {
+        toy_build_brick(toy_box, &kToyBricks[i]);
+    }
 
-    toy_foot_l = toy_make_rect(toy_pet, 20, 14, 7, toy_shade_color(s_pet_meta.body, 72), LV_OPA_COVER);
-    toy_foot_r = toy_make_rect(toy_pet, 20, 14, 7, toy_shade_color(s_pet_meta.body, 72), LV_OPA_COVER);
-    lv_obj_set_pos(toy_foot_l, 32, 98);
-    lv_obj_set_pos(toy_foot_r, 68, 98);
-
-    toy_body = toy_make_rect(toy_pet, TOY_BODY_BASE_W, TOY_BODY_BASE_H, 41, s_pet_meta.body, LV_OPA_COVER);
-    lv_obj_set_style_border_width(toy_body, 2, LV_PART_MAIN);
-    lv_obj_set_style_border_opa(toy_body, LV_OPA_40, LV_PART_MAIN);
-
-    toy_belly = toy_make_rect(toy_pet, 46, 30, 15, s_pet_meta.accent, LV_OPA_50);
-    lv_obj_set_pos(toy_belly, 37, 68);
-
-    toy_cheek_l = toy_make_rect(toy_pet, 12, 7, 4, 0xFF8FA3, LV_OPA_70);
-    toy_cheek_r = toy_make_rect(toy_pet, 12, 7, 4, 0xFF8FA3, LV_OPA_70);
-    lv_obj_set_pos(toy_cheek_l, 26, 70);
-    lv_obj_set_pos(toy_cheek_r, 82, 70);
-
-    toy_eye_l = toy_make_rect(toy_pet, 11, 15, 6, s_pet_meta.eye, LV_OPA_COVER);
-    toy_eye_r = toy_make_rect(toy_pet, 11, 15, 6, s_pet_meta.eye, LV_OPA_COVER);
-    lv_obj_set_style_transform_pivot_x(toy_eye_l, 7, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_y(toy_eye_l, 3, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_x(toy_eye_r, 7, LV_PART_MAIN);
-    lv_obj_set_style_transform_pivot_y(toy_eye_r, 3, LV_PART_MAIN);
-
-    toy_shine_l = toy_make_rect(toy_eye_l, 4, 4, 2, 0xFFFFFF, LV_OPA_90);
-    toy_shine_r = toy_make_rect(toy_eye_r, 4, 4, 2, 0xFFFFFF, LV_OPA_90);
-
-    toy_mouth = toy_make_rect(toy_pet, 12, 4, 2, s_pet_meta.eye, LV_OPA_COVER);
-
-    toy_emote = lv_label_create(toy_pet);
-    lv_obj_set_style_text_font(toy_emote, &noto_24, LV_PART_MAIN);
-    lv_obj_set_style_text_color(toy_emote, lv_color_hex(COLOR_WAITING), LV_PART_MAIN);
-    lv_label_set_text(toy_emote, "!");
+    /* 保留隐藏占位（角标已直接画在画布里随角色旋转） */
+    toy_emote = lv_label_create(toy_box);
     lv_obj_set_hidden(toy_emote, true);
 
-    toy_apply_meta_style();
-
-    /* 初始落在盒子底部中央 */
+    /* 初始化状态：落在底部中央，先画兜底像素小人直到真实帧到来 */
     s_toy_px = 0.0f;
-    s_toy_py = (float)(TOY_BOX_H - TOY_PET_H) * 0.5f - (float)TOY_BOX_PAD;
+    s_toy_py = (float)(TOY_BOX_H - TOY_CANVAS_SZ) * 0.5f - (float)TOY_BOX_PAD;
     s_toy_vx = 0.0f;
     s_toy_vy = 0.0f;
-    s_toy_squash_x = 0.0f;
+    s_toy_rot90 = 0;
+    s_toy_flip_x = false;
+    s_toy_act = PET_TOY_ACT_IDLE;
     s_toy_bonk_ms = 0;
     s_toy_dizzy_ms = 0;
-    s_toy_act = TOY_ACT_IDLE;
-    lv_obj_set_pos(toy_pet,
-                   (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_PET_W / 2.0f),
-                   (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_PET_H / 2.0f));
-    toy_apply_expression(TOY_ACT_IDLE, 0, 0);
+    s_toy_shake_ms = 0;
+    s_toy_hit_cd_ms = 0;
+    s_toy_hit_pending = false;
+    s_toy_has_sprite = false;
 
-    /* 若当前正在息屏，保证息屏遮罩仍在最前 */
+    toy_draw_fallback_sprite();
+    toy_render_sprite();
+
+    int ix = (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_CANVAS_SZ / 2.0f);
+    int iy = (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_CANVAS_SZ / 2.0f);
+    lv_obj_set_pos(toy_img, ix, iy);
+    lv_obj_set_pos(toy_shadow, ix + (TOY_CANVAS_SZ - 68) / 2, TOY_BOX_H - 22);
+
     if (off_layer && !lv_obj_has_flag(off_layer, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_move_foreground(off_layer);
     }
@@ -3291,8 +3330,12 @@ void pet_ui_set_pet_meta(const pet_meta_t *meta)
         s_pet_meta.rim = s_pet_meta.body;
     }
     s_has_explicit_meta = (s_pet_meta.body != 0);
-    if (toy_layer) {
-        toy_apply_meta_style();
+    if (toy_box) {
+        lv_obj_set_style_border_color(toy_box, lv_color_hex(s_pet_meta.rim), LV_PART_MAIN);
+    }
+    if (toy_layer && !s_toy_has_sprite) {
+        toy_draw_fallback_sprite();
+        toy_render_sprite();
     }
 }
 
@@ -3309,7 +3352,6 @@ void pet_ui_set_toy_mode(bool on)
     }
     s_toy_mode = on;
     if (on) {
-        /* 强制收起下拉菜单与弹窗，确保进入纯净锁定状态 */
         if (shade) {
             s_shade_px = 0;
             shade_apply();
@@ -3327,211 +3369,284 @@ bool pet_ui_toy_mode(void)
     return s_toy_mode;
 }
 
-void pet_ui_toy_step(int16_t ax_mg, int16_t ay_mg, bool shake, uint32_t dt_ms)
+pet_toy_act_t pet_ui_toy_action(void)
 {
-    if (!s_toy_mode || !toy_layer) {
+    return s_toy_act;
+}
+
+int pet_ui_toy_rot90(void)
+{
+    return s_toy_rot90;
+}
+
+bool pet_ui_toy_flip_x(void)
+{
+    return s_toy_flip_x;
+}
+
+bool pet_ui_toy_take_hit(void)
+{
+    if (!s_toy_hit_pending) {
+        return false;
+    }
+    s_toy_hit_pending = false;
+    return true;
+}
+
+static void toy_trigger_hit(void)
+{
+    s_toy_bonk_ms = 420;
+    s_toy_shake_ms = 120;
+    if (s_toy_hit_cd_ms == 0) {
+        s_toy_hit_pending = true;
+        s_toy_hit_cd_ms = 450; /* 冷却 450ms，避免连响 */
+    }
+}
+
+void pet_ui_toy_set_frame(const uint8_t *rgb565_192x208)
+{
+    if (!s_toy_mode || !s_toy_sprite || !rgb565_192x208) {
         return;
     }
-    if (dt_ms == 0) {
-        dt_ms = 1;
+
+    /* 从 192x208 居中裁切 192x192（y=8..199），按 6x6 中心加权降采样为 32x32 复古像素风，
+       保留锐利描边与眼睛高光，背景色近 #101010 自动保持透明色 */
+    for (int ty = 0; ty < TOY_SPRITE_SZ; ty++) {
+        int sy0 = TOY_SRC_CROP_Y + ty * 6;
+        for (int tx = 0; tx < TOY_SPRITE_SZ; tx++) {
+            int sx0 = tx * 6;
+            uint32_t r_sum = 0, g_sum = 0, b_sum = 0;
+            int fg = 0;
+            /* 取每个 6x6 块中心的 2x2 像素，兼顾锐利描边与色彩饱满 */
+            for (int oy = 2; oy <= 3; oy++) {
+                size_t row = (size_t)(sy0 + oy) * PET_UI_FRAME_W * 2;
+                for (int ox = 2; ox <= 3; ox++) {
+                    size_t off = row + (size_t)(sx0 + ox) * 2;
+                    uint16_t px = (uint16_t)(((uint16_t)rgb565_192x208[off] << 8) |
+                                             rgb565_192x208[off + 1]);
+                    if (!toy_is_bg565(px)) {
+                        r_sum += (px >> 11) & 0x1F;
+                        g_sum += (px >> 5) & 0x3F;
+                        b_sum += px & 0x1F;
+                        fg++;
+                    }
+                }
+            }
+            uint16_t out_px;
+            if (fg >= 1) {
+                uint16_t r = (uint16_t)(r_sum / fg);
+                uint16_t g = (uint16_t)(g_sum / fg);
+                uint16_t b = (uint16_t)(b_sum / fg);
+                out_px = (uint16_t)((r << 11) | (g << 5) | b);
+            } else {
+                out_px = TOY_BG_RGB565;
+            }
+            s_toy_sprite[ty * TOY_SPRITE_SZ + tx] = out_px;
+        }
     }
-    if (dt_ms > 100) {
-        dt_ms = 100;
+
+    s_toy_has_sprite = true;
+    toy_render_sprite();
+}
+
+void pet_ui_toy_step(int16_t ax_mg, int16_t ay_mg, bool shake, uint32_t dt_ms)
+{
+    if (!s_toy_mode || !toy_layer || !toy_img) {
+        return;
     }
+    if (dt_ms == 0) dt_ms = 1;
+    if (dt_ms > 100) dt_ms = 100;
     float dt = (float)dt_ms * 0.001f;
     s_toy_clock_ms += dt_ms;
 
     if (shake) {
-        /* 猛烈摇晃：随机弹出并进入晕眩状态 */
-        float rx = (float)((int)(toy_rand() % 640) - 320);
-        float ry = -320.0f - (float)(toy_rand() % 220);
+        /* 猛烈摇晃：随机弹出并进入晕眩/跳跃 */
+        float rx = (float)((int)(toy_rand() % 680) - 340);
+        float ry = (float)((int)(toy_rand() % 680) - 340);
         s_toy_vx += rx;
         s_toy_vy += ry;
-        s_toy_dizzy_ms = 1600;
-        s_toy_squash_x = -0.35f;
+        s_toy_dizzy_ms = 1500;
     }
 
-    if (s_toy_bonk_ms > dt_ms) {
-        s_toy_bonk_ms -= dt_ms;
-    } else {
-        s_toy_bonk_ms = 0;
-    }
-    if (s_toy_dizzy_ms > dt_ms) {
-        s_toy_dizzy_ms -= dt_ms;
-    } else {
-        s_toy_dizzy_ms = 0;
+    s_toy_bonk_ms = (s_toy_bonk_ms > dt_ms) ? (s_toy_bonk_ms - dt_ms) : 0;
+    s_toy_dizzy_ms = (s_toy_dizzy_ms > dt_ms) ? (s_toy_dizzy_ms - dt_ms) : 0;
+    s_toy_shake_ms = (s_toy_shake_ms > dt_ms) ? (s_toy_shake_ms - dt_ms) : 0;
+    s_toy_hit_cd_ms = (s_toy_hit_cd_ms > dt_ms) ? (s_toy_hit_cd_ms - dt_ms) : 0;
+
+    /* 1. 根据重力主轴更新桌宠物理朝向（带迟滞防临界抖动）：
+       倒过来时直接 180° 翻身，侧躺时脚朝重力墙！ */
+    int abs_ax = ax_mg < 0 ? -ax_mg : ax_mg;
+    int abs_ay = ay_mg < 0 ? -ay_mg : ay_mg;
+    int next_rot = s_toy_rot90;
+    if (abs_ay > abs_ax + TOY_AXIS_HYST) {
+        next_rot = (ay_mg >= 0) ? 0 : 2;
+    } else if (abs_ax > abs_ay + TOY_AXIS_HYST) {
+        next_rot = (ax_mg >= 0) ? 1 : 3;
     }
 
-    /* 积分重力加速度与阻尼 */
+    /* 2. 物理积分与四壁碰撞 */
     s_toy_vx += (float)ax_mg * TOY_GRAV_SCALE * dt;
     s_toy_vy += (float)ay_mg * TOY_GRAV_SCALE * dt;
+    s_toy_vx *= TOY_DAMPING_BASE;
+    s_toy_vy *= TOY_DAMPING_BASE;
 
-    float damp = TOY_DAMPING_BASE;
-    s_toy_vx *= damp;
-    s_toy_vy *= damp;
-
-    /* 限速防穿透 */
-    if (s_toy_vx > 900.0f) s_toy_vx = 900.0f;
-    if (s_toy_vx < -900.0f) s_toy_vx = -900.0f;
-    if (s_toy_vy > 900.0f) s_toy_vy = 900.0f;
-    if (s_toy_vy < -900.0f) s_toy_vy = -900.0f;
+    if (s_toy_vx > 920.0f) s_toy_vx = 920.0f;
+    if (s_toy_vx < -920.0f) s_toy_vx = -920.0f;
+    if (s_toy_vy > 920.0f) s_toy_vy = 920.0f;
+    if (s_toy_vy < -920.0f) s_toy_vy = -920.0f;
 
     s_toy_px += s_toy_vx * dt;
     s_toy_py += s_toy_vy * dt;
 
-    /* 盒子内部边界碰撞 */
-    float max_x = (float)(TOY_BOX_W - TOY_PET_W) * 0.5f - (float)TOY_BOX_PAD;
-    float max_y = (float)(TOY_BOX_H - TOY_PET_H) * 0.5f - (float)TOY_BOX_PAD;
-    bool hit_wall = false;
-    bool on_floor = false;
-    bool on_ceil = false;
+    float max_x = (float)(TOY_BOX_W - TOY_CANVAS_SZ) * 0.5f - 6.0f;
+    float max_y = (float)(TOY_BOX_H - TOY_CANVAS_SZ) * 0.5f - 6.0f;
+    bool on_left = false, on_right = false, on_ceil = false, on_floor = false;
 
     if (s_toy_px < -max_x) {
         s_toy_px = -max_x;
-        if (s_toy_vx < -TOY_BONK_SPEED) {
-            s_toy_bonk_ms = 420;
-            s_toy_squash_x = 0.40f;
-        }
         s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
-        hit_wall = true;
+        if (s_toy_vx < TOY_SETTLE_SPEED) s_toy_vx = 0.0f;
+        on_left = true;
     } else if (s_toy_px > max_x) {
         s_toy_px = max_x;
-        if (s_toy_vx > TOY_BONK_SPEED) {
-            s_toy_bonk_ms = 420;
-            s_toy_squash_x = 0.40f;
-        }
         s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
-        hit_wall = true;
+        if (s_toy_vx > -TOY_SETTLE_SPEED) s_toy_vx = 0.0f;
+        on_right = true;
     }
 
     if (s_toy_py < -max_y) {
         s_toy_py = -max_y;
-        if (s_toy_vy < -TOY_BONK_SPEED) {
-            s_toy_bonk_ms = 420;
-            s_toy_squash_x = -0.40f;
-        }
         s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+        if (s_toy_vy < TOY_SETTLE_SPEED) s_toy_vy = 0.0f;
         on_ceil = true;
     } else if (s_toy_py > max_y) {
         s_toy_py = max_y;
-        if (s_toy_vy > TOY_BONK_SPEED) {
-            s_toy_bonk_ms = 420;
-            s_toy_squash_x = -0.40f;
-        }
         s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+        if (s_toy_vy > -TOY_SETTLE_SPEED) s_toy_vy = 0.0f;
         on_floor = true;
     }
 
-    /* 挤压弹性恢复 */
-    s_toy_squash_x *= 0.80f;
-    if (s_toy_squash_x < 0.02f && s_toy_squash_x > -0.02f) {
-        s_toy_squash_x = 0.0f;
+    /* 2b. 坦克大战方块 AABB 碰撞与反弹（触发微震动与撞击音） */
+    float cx = (float)TOY_BOX_W * 0.5f + s_toy_px;
+    float cy = (float)TOY_BOX_H * 0.5f + s_toy_py;
+    for (int i = 0; i < TOY_BRICK_COUNT; i++) {
+        const toy_brick_t *b = &kToyBricks[i];
+        float bx = (float)b->x + (float)b->w * 0.5f;
+        float by = (float)b->y + (float)b->h * 0.5f;
+        float dx = cx - bx;
+        float dy = cy - by;
+        float ox = (float)b->w * 0.5f + (float)TOY_HIT_HALF - (dx < 0 ? -dx : dx);
+        float oy = (float)b->h * 0.5f + (float)TOY_HIT_HALF - (dy < 0 ? -dy : dy);
+        if (ox > 0.0f && oy > 0.0f) {
+            if (ox < oy) {
+                if (dx < 0) {
+                    cx -= ox;
+                    if (s_toy_vx > TOY_BONK_SPEED) toy_trigger_hit();
+                    if (s_toy_vx > 0) s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
+                    on_right = true;
+                } else {
+                    cx += ox;
+                    if (s_toy_vx < -TOY_BONK_SPEED) toy_trigger_hit();
+                    if (s_toy_vx < 0) s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
+                    on_left = true;
+                }
+            } else {
+                if (dy < 0) {
+                    cy -= oy;
+                    if (s_toy_vy > TOY_BONK_SPEED) toy_trigger_hit();
+                    if (s_toy_vy > 0) s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+                    on_floor = true;
+                } else {
+                    cy += oy;
+                    if (s_toy_vy < -TOY_BONK_SPEED) toy_trigger_hit();
+                    if (s_toy_vy < 0) s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+                    on_ceil = true;
+                }
+            }
+        }
+    }
+    s_toy_px = cx - (float)TOY_BOX_W * 0.5f;
+    s_toy_py = cy - (float)TOY_BOX_H * 0.5f;
+
+    /* 保持玻璃盒边框稳定（本板无物理震动马达，不再做夸张的整框抖动和闪白） */
+    lv_obj_set_pos(toy_box, TOY_BOX_X, TOY_BOX_Y);
+    if (s_toy_border_flashed) {
+        s_toy_border_flashed = false;
+        lv_obj_set_style_border_color(toy_box,
+                                      lv_color_hex(s_pet_meta.rim ? s_pet_meta.rim : 0x5CE08B),
+                                      LV_PART_MAIN);
+        lv_obj_set_style_border_opa(toy_box, LV_OPA_60, LV_PART_MAIN);
     }
 
-    /* 判定情绪动作状态 */
-    toy_act_t next_act = TOY_ACT_IDLE;
-    float abs_ax = ax_mg < 0 ? (float)(-ax_mg) : (float)ax_mg;
-    float speed = (s_toy_vx < 0 ? -s_toy_vx : s_toy_vx) +
-                  (s_toy_vy < 0 ? -s_toy_vy : s_toy_vy);
+    /* 3. 判定动作与水平镜像（移动方向 + 翻身状态） */
+    pet_toy_act_t next_act = PET_TOY_ACT_IDLE;
+    bool next_flip = s_toy_flip_x;
 
     if (s_toy_dizzy_ms > 0) {
-        next_act = TOY_ACT_DIZZY;
+        next_act = PET_TOY_ACT_JUMP;
     } else if (s_toy_bonk_ms > 0) {
-        next_act = TOY_ACT_BONK;
-    } else if (ay_mg < -520 || on_ceil) {
-        next_act = TOY_ACT_UPSIDE;
-    } else if (hit_wall && abs_ax > 320.0f) {
-        next_act = TOY_ACT_WALL;
-    } else if (speed > 85.0f || abs_ax > 380.0f) {
-        next_act = TOY_ACT_SLIDE;
+        next_act = PET_TOY_ACT_FAILED;
+    } else if (next_rot == 2 || on_ceil) {
+        next_act = PET_TOY_ACT_FAILED;
+    } else if (s_toy_vx > 70.0f || (next_rot == 0 && ax_mg > 260)) {
+        next_act = PET_TOY_ACT_RUN_RIGHT;
+        next_flip = false;
+    } else if (s_toy_vx < -70.0f || (next_rot == 0 && ax_mg < -260)) {
+        next_act = PET_TOY_ACT_RUN_LEFT;
+        next_flip = true;
+    } else if ((next_rot == 1 || next_rot == 3) &&
+               ((s_toy_vy > 70.0f || s_toy_vy < -70.0f))) {
+        next_act = (s_toy_vy > 0) ? PET_TOY_ACT_RUN_RIGHT : PET_TOY_ACT_RUN_LEFT;
+        next_flip = (s_toy_vy < 0);
     } else {
-        next_act = TOY_ACT_IDLE;
-    }
-
-    /* 每 3.8 秒自然眨眼一次 */
-    uint32_t blink_phase = s_toy_clock_ms % 3800;
-    s_toy_blinking = (blink_phase > 3620);
-
-    /* 不对整个 toy_pet 容器做 transform_rotation：LVGL v9 旋转大容器需要
-       额外离屏层缓冲，在 15KB 余量下会直接跳过绘制。改用位置前倾与倒置翻转，
-       零额外内存且边缘更锐利。 */
-    bool upside = (ay_mg < -520);
-    int lean_x = ax_mg * 10 / 1000;
-    if (lean_x > 10) lean_x = 10;
-    if (lean_x < -10) lean_x = -10;
-
-    /* 待机轻盈呼吸起伏 */
-    int bob_y = 0;
-    if (next_act == TOY_ACT_IDLE && on_floor) {
-        uint32_t bp = (s_toy_clock_ms / 180) % 8;
-        bob_y = (bp == 1 || bp == 2 || bp == 5) ? -2 : ((bp == 3 || bp == 4) ? -3 : 0);
-    }
-
-    /* 应用挤压变形到身体 */
-    int base_bw = (s_pet_meta.body_shape == PET_SHAPE_CAPSULE) ? 74 : TOY_BODY_BASE_W;
-    int base_bh = (s_pet_meta.body_shape == PET_SHAPE_CAPSULE)
-                      ? 90
-                      : ((s_pet_meta.body_shape == PET_SHAPE_SQUIRCLE) ? 80 : TOY_BODY_BASE_H);
-    int bw = base_bw - (int)(s_toy_squash_x * 20.0f);
-    int bh = base_bh + (int)(s_toy_squash_x * 18.0f);
-    lv_obj_set_size(toy_body, bw, bh);
-    lv_obj_set_pos(toy_body, (TOY_PET_W - bw) / 2, 26 + (base_bh - bh) / 2);
-
-    /* 耳朵与小脚：正常朝上站立，倒置时上下翻转呈现“四脚朝天慌张”姿态 */
-    int ear_lx = 14, ear_rx = 78, ear_y = 10;
-    if (s_pet_meta.ear_style == PET_EAR_POINTY) {
-        ear_lx = 18; ear_rx = 76; ear_y = 6;
-    } else if (s_pet_meta.ear_style == PET_EAR_LONG) {
-        ear_lx = 24; ear_rx = 74; ear_y = 0;
-    } else if (s_pet_meta.ear_style == PET_EAR_LEAF) {
-        ear_lx = 42; ear_rx = 64; ear_y = 0;
-    }
-    int ear_h = (s_pet_meta.ear_style == PET_EAR_LONG) ? 46
-              : ((s_pet_meta.ear_style == PET_EAR_LEAF) ? 32 : 28);
-    int foot_wiggle = (next_act == TOY_ACT_SLIDE || next_act == TOY_ACT_UPSIDE)
-                          ? (((s_toy_clock_ms / 120) & 1) ? 4 : -4)
-                          : 0;
-    if (upside) {
-        lv_obj_set_pos(toy_ear_l, ear_lx - lean_x / 2, TOY_PET_H - ear_y - ear_h);
-        lv_obj_set_pos(toy_ear_r, ear_rx - lean_x / 2, TOY_PET_H - ear_y - ear_h + (s_pet_meta.ear_style == PET_EAR_LEAF ? 4 : 0));
-        lv_obj_set_pos(toy_foot_l, 32 + lean_x / 2, 14 + foot_wiggle);
-        lv_obj_set_pos(toy_foot_r, 68 + lean_x / 2, 14 - foot_wiggle);
-        lv_obj_set_pos(toy_belly, 37 - lean_x / 2, 30);
-        lv_obj_set_pos(toy_cheek_l, 26 - lean_x / 2, 46);
-        lv_obj_set_pos(toy_cheek_r, 82 - lean_x / 2, 46);
-    } else {
-        lv_obj_set_pos(toy_ear_l, ear_lx + lean_x / 2, ear_y);
-        lv_obj_set_pos(toy_ear_r, ear_rx + lean_x / 2, ear_y + (s_pet_meta.ear_style == PET_EAR_LEAF ? 4 : 0));
-        lv_obj_set_pos(toy_foot_l, 32 - lean_x / 2, 98 + foot_wiggle);
-        lv_obj_set_pos(toy_foot_r, 68 - lean_x / 2, 98 - foot_wiggle);
-        lv_obj_set_pos(toy_belly, 37 + lean_x / 2, 68);
-        lv_obj_set_pos(toy_cheek_l, 26 + lean_x / 2, 70);
-        lv_obj_set_pos(toy_cheek_r, 82 + lean_x / 2, 70);
-    }
-
-    /* 更新小人位置 */
-    int px = (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_PET_W / 2.0f);
-    int py = (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_PET_H / 2.0f) + bob_y;
-    lv_obj_set_pos(toy_pet, px, py);
-
-    /* 更新柔和阴影（跟随 x 位置贴近底部或顶部） */
-    int sh_x = px + (TOY_PET_W - 72) / 2;
-    int sh_y = (on_ceil || upside) ? 14 : (TOY_BOX_H - 26);
-    lv_obj_set_pos(toy_shadow, sh_x, sh_y);
-
-    /* 眼神看向重力方向（叠加前倾偏移） */
-    int eye_dx = ax_mg * 5 / 1000 + lean_x / 3;
-    int eye_dy = ay_mg * 3 / 1000 + (upside ? 14 : 0);
-    if (eye_dx > 8) eye_dx = 8;
-    if (eye_dx < -8) eye_dx = -8;
-    if (upside) {
-        if (eye_dy > 18) eye_dy = 18;
-        if (eye_dy < 8) eye_dy = 8;
-    } else {
-        if (eye_dy > 4) eye_dy = 4;
-        if (eye_dy < -4) eye_dy = -4;
+        next_act = PET_TOY_ACT_IDLE;
     }
 
     s_toy_act = next_act;
-    toy_apply_expression(next_act, eye_dx, eye_dy);
+    bool orient_changed = (next_rot != s_toy_rot90) || (next_flip != s_toy_flip_x);
+    s_toy_rot90 = next_rot;
+    s_toy_flip_x = next_flip;
+    if (orient_changed) {
+        toy_render_sprite();
+    }
+
+    /* 4. 轻盈呼吸/小跳位移，让桌宠即便静止也显得鲜活 */
+    int bob_x = 0, bob_y = 0;
+    if (next_act == PET_TOY_ACT_IDLE && (on_floor || on_ceil || on_left || on_right)) {
+        int b = (((s_toy_clock_ms / 220) & 1) ? -2 : 0);
+        if (next_rot == 0) bob_y = b;
+        else if (next_rot == 2) bob_y = -b;
+        else if (next_rot == 1) bob_x = b;
+        else if (next_rot == 3) bob_x = -b;
+    }
+
+    int ix = (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_CANVAS_SZ / 2.0f) + bob_x;
+    int iy = (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_CANVAS_SZ / 2.0f) + bob_y;
+    lv_obj_set_pos(toy_img, ix, iy);
+
+    /* 5. 阴影跟随当前重力贴靠的墙面 */
+    if (next_rot == 2) {
+        lv_obj_set_size(toy_shadow, 68, 12);
+        lv_obj_set_pos(toy_shadow, ix + (TOY_CANVAS_SZ - 68) / 2, 12);
+    } else if (next_rot == 1) {
+        lv_obj_set_size(toy_shadow, 12, 68);
+        lv_obj_set_pos(toy_shadow, TOY_BOX_W - 22, iy + (TOY_CANVAS_SZ - 68) / 2);
+    } else if (next_rot == 3) {
+        lv_obj_set_size(toy_shadow, 12, 68);
+        lv_obj_set_pos(toy_shadow, 10, iy + (TOY_CANVAS_SZ - 68) / 2);
+    } else {
+        lv_obj_set_size(toy_shadow, 68, 12);
+        lv_obj_set_pos(toy_shadow, ix + (TOY_CANVAS_SZ - 68) / 2, TOY_BOX_H - 22);
+    }
+
+    /* 6. 状态角标已改为随角色一起旋转的像素风 ! / ?（直接画在画布上，不再用未旋转的 label） */
+    if (toy_emote) {
+        lv_obj_set_hidden(toy_emote, true);
+    }
+    static int s_last_emote;
+    int cur_emote = (s_toy_dizzy_ms > 0) ? 2 : ((s_toy_bonk_ms > 0 || next_rot == 2) ? 1 : 0);
+    if (cur_emote != s_last_emote) {
+        s_last_emote = cur_emote;
+        toy_render_sprite();
+    }
 }

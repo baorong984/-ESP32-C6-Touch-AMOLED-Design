@@ -294,8 +294,28 @@ const pet_meta_t *pet_ui_pet_meta(void);
 void pet_ui_set_toy_mode(bool on);
 bool pet_ui_toy_mode(void);
 
+/* 离线重力玩具模式：期望从真实桌宠图集读取的动作 */
+typedef enum {
+    PET_TOY_ACT_IDLE = 0,
+    PET_TOY_ACT_RUN_RIGHT,
+    PET_TOY_ACT_RUN_LEFT,
+    PET_TOY_ACT_JUMP,
+    PET_TOY_ACT_FAILED,
+} pet_toy_act_t;
+
 /* 驱动重力玩具物理步进（ax_mg/ay_mg 为已按屏幕朝向对齐的加速度，单位 mg） */
 void pet_ui_toy_step(int16_t ax_mg, int16_t ay_mg, bool shake, uint32_t dt_ms);
+
+/* 传入一帧真实桌宠原始图（192x208 RGB565 BE），降采样成 48x48 像素风并按当前朝向显示 */
+void pet_ui_toy_set_frame(const uint8_t *rgb565_192x208);
+
+/* 获取玩具模式当前期望动作、重力朝向（0=正 1=右90° 2=倒180° 3=左270°）与镜像标记 */
+pet_toy_act_t pet_ui_toy_action(void);
+int pet_ui_toy_rot90(void);
+bool pet_ui_toy_flip_x(void);
+
+/* 消费一次边缘/方块剧烈撞击事件（供主循环播放撞击音效，替代无震动马达） */
+bool pet_ui_toy_take_hit(void);
 
 #ifdef __cplusplus
 }
