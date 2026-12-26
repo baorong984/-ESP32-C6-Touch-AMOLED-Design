@@ -145,7 +145,7 @@ void DisplayPort::Set_Madctl(uint8_t madctl) {
     esp_lcd_panel_io_tx_param(io_handle, CMD, &madctl, 1);
 }
 
-void DisplayPort::Set_Rotation(int rot) {
+void DisplayPort::Set_Rotation(int rot, uint8_t mirror) {
     /* 实测表，不能按位推。朝上原来用 0xB0，真机是镜像（文字、界面、滑动方向全反）；
        0xF0 = 0xB0 再置 bit6，与 0xB0 正好差 180°，按其余三档拟合出的映射，朝上应为 0xF0。
        屏是 480×480 正方形，换向不改变缓冲尺寸；换向后必须整屏重绘（见 main.cpp）。 */
@@ -167,12 +167,41 @@ void DisplayPort::Set_Rotation(int rot) {
     if (rot < 0 || rot > 3) {
         return;
     }
-    Set_Madctl(kMadctl[rot]);
+    uint8_t madctl = kMadctl[rot];
+    bool flip_h = (mirror & 1) != 0;
+    bool flip_v = (mirror & 2) != 0;
+    bool mv = (madctl & 0x20) != 0;
+
+    /* 硬件 MADCTL 零开销镜像：MV=1 时行列轴互换，水平对应 MY(0x80)、垂直对应 MX(0x40) */
+    if (flip_h) {
+        madctl ^= mv ? 0x80 : 0x40;
+    }
+    if (flip_v) {
+        madctl ^= mv ? 0x40 : 0x80;
+    }
+    Set_Madctl(madctl);
 
     /* CST9217 没有硬件翻转/交换，运行时改标志位后由驱动的软件换算生效 */
     if (ret_touch) {
-        esp_lcd_touch_set_mirror_x(ret_touch, kTouch[rot].mirror_x);
-        esp_lcd_touch_set_mirror_y(ret_touch, kTouch[rot].mirror_y);
-        esp_lcd_touch_set_swap_xy(ret_touch, kTouch[rot].swap_xy);
+        bool mx = kTouch[rot].mirror_x;
+        bool my = kTouch[rot].mirror_y;
+        bool sw = kTouch[rot].swap_xy;
+        if (flip_h) {
+            if (sw) {
+                my = !my;
+            } else {
+                mx = !mx;
+            }
+        }
+        if (flip_v) {
+            if (sw) {
+                mx = !mx;
+            } else {
+                my = !my;
+            }
+        }
+        esp_lcd_touch_set_mirror_x(ret_touch, mx);
+        esp_lcd_touch_set_mirror_y(ret_touch, my);
+        esp_lcd_touch_set_swap_xy(ret_touch, sw);
     }
 }

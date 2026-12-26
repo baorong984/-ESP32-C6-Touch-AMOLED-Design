@@ -154,7 +154,7 @@ def test_state_and_glyphs():
     check(req is not None, "开机按固定文案请求字形")
     if req:
         check(sorted(req["chars"]) == sorted(fixed_codepoints()),
-              "开机请求的是固定文案的 16 个字形")
+              "开机请求的是固定文案的 11 个字形")
         ps.handle_glyph_req(link, glyphs, req["chars"], base_line)
         check(len(dev.glyphs) == len(fixed_codepoints()), "字形已入库")
 

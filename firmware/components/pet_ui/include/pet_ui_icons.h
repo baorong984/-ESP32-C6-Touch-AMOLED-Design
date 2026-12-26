@@ -18,6 +18,9 @@ extern const lv_image_dsc_t ui_icon_sound;
 extern const lv_image_dsc_t ui_icon_mute;
 extern const lv_image_dsc_t ui_icon_pomo;
 extern const lv_image_dsc_t ui_icon_imu;
+extern const lv_image_dsc_t ui_icon_prism;
+extern const lv_image_dsc_t ui_icon_mirror;
+extern const lv_image_dsc_t ui_icon_daily;
 
 #ifdef __cplusplus
 }

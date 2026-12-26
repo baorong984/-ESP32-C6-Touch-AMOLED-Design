@@ -31,6 +31,7 @@ add_executable(pet_sim
     ${FW_COMPONENTS}/pet_font/noto_24.c
     ${FW_COMPONENTS}/pet_font/noto_32.c
     ${FW_COMPONENTS}/pet_font/noto_48.c
+    ${FW_COMPONENTS}/pet_font/noto_prism_68.c
     ${FW_COMPONENTS}/pet_font/noto_ui_16.c
     ${FW_COMPONENTS}/pet_font/noto_ui_24.c
     ${FW_COMPONENTS}/pet_icon/pet_icon.c

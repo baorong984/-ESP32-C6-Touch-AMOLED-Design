@@ -14,10 +14,12 @@ typedef void (*pet_link_state_cb_t)(const pet_status_t *st);
 typedef void (*pet_link_sys_cb_t)(const pet_sys_t *sys);
 typedef void (*pet_link_svc_cb_t)(const pet_svc_t *svc);
 typedef void (*pet_link_model_cb_t)(const pet_model_t *model);
+typedef void (*pet_link_daily_cb_t)(const pet_daily_t *daily);
 typedef void (*pet_link_skin_fail_cb_t)(const char *pet);
 typedef void (*pet_link_notify_cb_t)(const pet_notify_t *notify);
 typedef void (*pet_link_typing_cb_t)(uint8_t cps, const char *ch);
 typedef void (*pet_link_screen_cb_t)(bool on);
+typedef void (*pet_link_meta_cb_t)(const pet_meta_t *meta);
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +31,7 @@ void pet_link_init(pet_link_state_cb_t on_state);
 void pet_link_set_sys_cb(pet_link_sys_cb_t cb);
 void pet_link_set_svc_cb(pet_link_svc_cb_t cb);
 void pet_link_set_model_cb(pet_link_model_cb_t cb);
+void pet_link_set_daily_cb(pet_link_daily_cb_t cb);
 
 /* 主机回 skin.fail：它推不了设备请求的皮肤（没有镜像或正在忙） */
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb);
@@ -42,6 +45,9 @@ void pet_link_set_typing_cb(pet_link_typing_cb_t cb);
 
 /* 主机联动控制屏幕开关（锁屏 / 休眠 / 关机 → false；解锁 / 恢复 → true） */
 void pet_link_set_screen_cb(pet_link_screen_cb_t cb);
+
+/* 主机推送 PET 配色与外观特征（离线重力玩具小人使用） */
+void pet_link_set_meta_cb(pet_link_meta_cb_t cb);
 
 void pet_link_poll(uint32_t timeout_ms);
 bool pet_link_send(const char *json_line);
@@ -61,6 +67,7 @@ int64_t pet_link_ms_since_state(void);
 int64_t pet_link_ms_since_sys(void);
 int64_t pet_link_ms_since_svc(void);
 int64_t pet_link_ms_since_model(void);
+int64_t pet_link_ms_since_daily(void);
 uint32_t pet_link_state_seq(void);
 uint32_t pet_link_atlas_seq(void);
 uint32_t pet_link_glyph_seq(void);

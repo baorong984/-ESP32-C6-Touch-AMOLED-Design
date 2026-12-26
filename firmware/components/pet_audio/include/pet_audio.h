@@ -10,11 +10,12 @@ typedef enum {
     PET_SOUND_TAP,      /* 轻脆滴答（触摸/摇一摇） */
     PET_SOUND_WAITING,  /* 上升双音叮咚（waiting / info notify） */
     PET_SOUND_FAILED,   /* 低沉双嘟（failed / error notify） */
-    PET_SOUND_DONE,     /* 轻快单音（ok notify） */
-    PET_SOUND_POMO_END, /* 三连提示音（番茄钟结束） */
+    PET_SOUND_DONE,     /* 明亮钢片琴大九和弦琶音（ok notify / 任务完成） */
+    PET_SOUND_POMO_END, /* 全息水晶和弦（通用提醒，兼容旧枚举名） */
+    PET_SOUND_NOTIFY = PET_SOUND_POMO_END,
 } pet_sound_t;
 
-/* 极简 ES8311 + I2S TX-only 音频提示音组件（零常驻 PCM，实时正弦合成） */
+/* ES8311 + I2S TX-only 真采样提示音组件（16kHz/16-bit PCM 常驻 Flash，0 SRAM） */
 bool pet_audio_init(I2cMasterBus *bus, int mclk_gpio, int bclk_gpio,
                     int ws_gpio, int dout_gpio);
 bool pet_audio_ready(void);

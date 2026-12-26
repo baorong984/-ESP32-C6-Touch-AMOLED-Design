@@ -169,6 +169,46 @@ def draw_imu():
     return img
 
 
+def draw_prism():
+    """胶合分光棱镜立方体 + 对角分光面（全息棱镜）"""
+    img = new_canvas()
+    d = ImageDraw.Draw(img)
+    # 立方体外轮廓（正投影方框 + 45° 对角分光面）
+    d.rounded_rectangle([20, 20, 108, 108], radius=14, outline=255, width=10)
+    d.line([24, 104, 104, 24], fill=255, width=9)
+    # 中心光点/折射星芒
+    d.ellipse([C - 11, C - 11, C + 11, C + 11], fill=255)
+    # 下方入射 + 前方出射短光束暗示
+    d.line([C, 90, C, 118], fill=255, width=8)
+    return img
+
+
+def draw_mirror():
+    """对称镜像符号（镜像翻转轴）"""
+    img = new_canvas()
+    d = ImageDraw.Draw(img)
+    # 中心虚线轴
+    for y in range(18, 110, 22):
+        d.rounded_rectangle([C - 4, y, C + 4, y + 13], radius=4, fill=255)
+    # 左实心三角 + 右空心三角
+    d.polygon([(16, 64), (48, 30), (48, 98)], fill=255)
+    d.polygon([(112, 64), (80, 30), (80, 98)], outline=255, width=8)
+    return img
+
+
+def draw_daily():
+    """三柱统计图（今日统计）"""
+    img = new_canvas()
+    d = ImageDraw.Draw(img)
+    # 底座横线
+    d.rounded_rectangle([18, 96, 110, 108], radius=5, fill=255)
+    # 三根圆角柱体
+    d.rounded_rectangle([24, 58, 44, 92], radius=6, fill=255)
+    d.rounded_rectangle([54, 24, 74, 92], radius=6, fill=255)
+    d.rounded_rectangle([84, 42, 104, 92], radius=6, fill=255)
+    return img
+
+
 ICONS = [
     ("ui_icon_settings", draw_settings),
     ("ui_icon_bright",   draw_bright),
@@ -180,6 +220,9 @@ ICONS = [
     ("ui_icon_mute",     draw_mute),
     ("ui_icon_pomo",     draw_pomo),
     ("ui_icon_imu",      draw_imu),
+    ("ui_icon_prism",    draw_prism),
+    ("ui_icon_mirror",   draw_mirror),
+    ("ui_icon_daily",    draw_daily),
 ]
 
 

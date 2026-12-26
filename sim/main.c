@@ -276,7 +276,7 @@ static int stray_pixels(void)
                             y >= L->stage_y && y < L->stage_y + L->stage_h;
             bool in_card = false;
 
-            for (int i = 0; i < 4 && !in_card; i++) {
+            for (int i = 0; i < 3 && !in_card; i++) {
                 int cx = L->cards_vertical
                              ? L->grid_x
                              : L->grid_x + i * (L->card_w + L->card_gap);
@@ -685,7 +685,7 @@ static void layout_checks(void)
                           L->grid_y + L->grid_h <= L->pet_y,
                       idx, "桌宠与卡片不重叠");
 
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
             expect_layout(card_top_at(i), idx, "每张卡片都画在预期位置");
         }
         expect_layout(stray_pixels() == 0, idx, "缝隙里没有残影");
@@ -919,19 +919,19 @@ static void panel_checks(void)
     expect(region_pixels(10, 100, 146, 116) == 0, "面板 2：过期后格子清空");
 
     pet_ui_set_panel(3);
-    expect(pet_ui_panel() == 3, "切到面板 3（时钟与番茄钟）");
-    pet_pomo_t pomo = {
-        .pomo_running = true,
-        .pomo_break = false,
-        .remain_sec = 24 * 60 + 15,
-        .total_sec = 25 * 60,
-        .rounds_done = 2,
-        .offline = false,
+    expect(pet_ui_panel() == 3, "切到面板 3（今日统计）");
+    pet_daily_t daily = {
+        .done = 18,
+        .tokens_in = 142300,
+        .tokens_out = 38400,
+        .active_min = 135,
+        .cost_cents = 42,
     };
-    pet_ui_set_pomo(&pomo);
+    pet_ui_set_daily_offline(false);
+    pet_ui_set_daily(&daily);
     render(RENDER_TICKS);
-    expect(region_pixels(120, 120, 240, 220) > 0, "面板 3：环形与倒计时已绘制");
-    dump("14-panel-pomo");
+    expect(region_pixels(8, 98, 464, 366) > 500, "面板 3：今日统计卡片与比例条已绘制");
+    dump("14-panel-daily");
 
     pet_notify_t n = {
         .level = PET_NOTIFY_WARN,
@@ -948,16 +948,72 @@ static void panel_checks(void)
     render(RENDER_TICKS);
 
     pet_ui_set_shade_open(true);
+    pet_ui_set_prism_state(false, 1);
     render(RENDER_TICKS);
-    expect(region_pixels(54, 56, 372, 320) > 0, "下拉九宫格图标与中文已绘制");
+    report_mem("shade open (panel 3)");
+    expect(region_pixels(54, 42, 372, 390) > 0, "下拉九宫格 + 棱镜双胶囊已绘制");
     dump("16-shade");
     pet_ui_set_shade_open(false);
+    pet_ui_set_prism_state(false, 0);
     render(RENDER_TICKS);
 
-    pet_ui_set_panel(4);
+    pet_ui_set_panel(PET_UI_PANEL_PRISM);
+    expect(pet_ui_panel() == PET_UI_PANEL_PRISM, "切到面板 4（全息棱镜）");
+    pet_ui_set_time("14:32");
+    pet_ui_clear_pet();
+    pet_status_t pst = {0};
+    pst.connected = false;
+    pet_ui_set_status(&pst);
+    render(RENDER_TICKS);
+    report_mem("panel 4 prism clock");
+    expect(region_pixels(60, 60, 360, 360) > 500, "面板 4：无桌宠全息大时钟已绘制");
+    expect(region_pixels(0, 0, SCREEN_W, BAR_H0) == 0, "面板 4：顶栏已隐藏保持纯黑无杂光");
+    dump("19-prism-clock");
+
+    {
+        static uint8_t pframe[PET_UI_FRAME_W * PET_UI_FRAME_H * 2];
+        fill_pet_frame(pframe, 0x07FF);
+        pet_ui_show_frame(pframe);
+        pst.connected = true;
+        pst.action = PET_ACTION_RUNNING;
+        pst.counts[1] = 2;
+        pet_ui_set_status(&pst);
+        render(120);
+        dump("20-prism-pet-running");
+
+        pst.action = PET_ACTION_FAILED;
+        pst.counts[0] = 1;
+        pet_ui_set_status(&pst);
+        fill_pet_frame(pframe, 0xF98C);
+        pet_ui_show_frame(pframe);
+        render(80);
+        dump("21-prism-pet-error");
+
+        pst.action = PET_ACTION_WAITING;
+        pst.counts[2] = 3;
+        pet_ui_set_status(&pst);
+        fill_pet_frame(pframe, 0xFEA0);
+        pet_ui_show_frame(pframe);
+        render(80);
+        dump("22-prism-pet-waiting");
+
+        pet_ui_set_prism_tilt(10, -8);
+        pet_ui_set_prism_state(true, 1);
+        render(60);
+        report_mem("panel 4 prism pet+tilt");
+        dump("23-prism-tilt");
+        pet_ui_set_shade_open(true);
+        render(RENDER_TICKS);
+        report_mem("panel 4 + shade open");
+        pet_ui_set_shade_open(false);
+        pet_ui_set_prism_tilt(0, 0);
+        pet_ui_set_prism_state(true, 0);
+    }
+
+    pet_ui_set_panel(PET_UI_PANEL_COUNT);
     expect(pet_ui_panel() == 0, "越界回绕到面板 0");
     pet_ui_set_panel(-1);
-    expect(pet_ui_panel() == 3, "负数回绕到面板 3");
+    expect(pet_ui_panel() == PET_UI_PANEL_COUNT - 1, "负数回绕到面板 4");
     pet_ui_set_panel(0);
     render(RENDER_TICKS);
 }
@@ -1005,6 +1061,89 @@ static void key_bubble_checks(void)
     expect(region_color_pixels(right_x0, y0, w, h, 0xFFFF) > 50, "再次按键重新显示");
 }
 
+static void toy_checks(void)
+{
+    printf("scenario: gravity toy mode (Plan A)\n");
+    pet_ui_set_time("15:18");
+
+    /* 1. 竹宝（叶耳圆球，绿）直立待机 */
+    pet_meta_t bamboo = {
+        .pet = "bamboo",
+        .body = 0x5CE08B,
+        .accent = 0xD8FDE4,
+        .eye = 0x12261B,
+        .rim = 0x5CE08B,
+        .ear_style = PET_EAR_LEAF,
+        .body_shape = PET_SHAPE_ROUND,
+    };
+    pet_ui_set_pet_meta(&bamboo);
+    pet_ui_set_toy_mode(true);
+    expect(pet_ui_toy_mode(), "toy mode enabled");
+    report_mem("toy mode active");
+    for (int i = 0; i < 12; i++) {
+        pet_ui_toy_step(0, 1000, false, 33);
+    }
+    render(RENDER_TICKS);
+    dump("30-toy-idle-bamboo");
+
+    /* 2. 猫咪（尖耳，橙）右倾滑行贴壁 */
+    pet_meta_t cat = {
+        .pet = "cat",
+        .body = 0xFFBD6E,
+        .accent = 0xFFF2DF,
+        .eye = 0x2A1B12,
+        .rim = 0xFFBD6E,
+        .ear_style = PET_EAR_POINTY,
+        .body_shape = PET_SHAPE_ROUND,
+    };
+    pet_ui_set_pet_meta(&cat);
+    for (int i = 0; i < 24; i++) {
+        pet_ui_toy_step(780, 620, false, 33);
+    }
+    render(RENDER_TICKS);
+    dump("31-toy-slide-cat");
+
+    /* 3. 兔兔（长耳胶囊，粉）倒置惊恐贴顶 */
+    pet_meta_t bunny = {
+        .pet = "bunny",
+        .body = 0xF4B6D2,
+        .accent = 0xFFF0F6,
+        .eye = 0x2E1A24,
+        .rim = 0xF4B6D2,
+        .ear_style = PET_EAR_LONG,
+        .body_shape = PET_SHAPE_CAPSULE,
+    };
+    pet_ui_set_pet_meta(&bunny);
+    for (int i = 0; i < 28; i++) {
+        pet_ui_toy_step(-180, -980, false, 33);
+    }
+    render(RENDER_TICKS);
+    dump("32-toy-upside-bunny");
+
+    /* 4. 狐狸（尖耳方圆，珊瑚橙）摇晃晕眩 */
+    pet_meta_t fox = {
+        .pet = "fox",
+        .body = 0xFF8450,
+        .accent = 0xFFF0E5,
+        .eye = 0x26140D,
+        .rim = 0xFF8450,
+        .ear_style = PET_EAR_POINTY,
+        .body_shape = PET_SHAPE_SQUIRCLE,
+    };
+    pet_ui_set_pet_meta(&fox);
+    pet_ui_toy_step(120, 900, true, 33);
+    for (int i = 0; i < 6; i++) {
+        pet_ui_toy_step(120, 900, false, 33);
+    }
+    render(RENDER_TICKS);
+    dump("33-toy-dizzy-fox");
+
+    pet_ui_set_toy_mode(false);
+    expect(!pet_ui_toy_mode(), "toy mode disabled");
+    render(RENDER_TICKS);
+    report_mem("toy mode exited");
+}
+
 int main(void)
 {
     static uint8_t pet_frame[PET_UI_FRAME_W * PET_UI_FRAME_H * 2];
@@ -1013,6 +1152,7 @@ int main(void)
     int base_line;
     pet_status_t st = {0};
 
+    setvbuf(stdout, NULL, _IONBF, 0);
     lv_init();
 
     display = lv_display_create(SCREEN_W, SCREEN_H);
@@ -1140,6 +1280,7 @@ int main(void)
     guard_checks();
     panel_checks();
     key_bubble_checks();
+    toy_checks();
 
     report_mem("end of run");
     printf("failed checks: %d\n", g_fail);

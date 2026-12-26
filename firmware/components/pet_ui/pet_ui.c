@@ -16,24 +16,24 @@
 
 static const char *TAG = "pet_ui";
 
-#define COL_COUNT 4
+#define COL_COUNT 3
 #define BAR_TEXT_Y 12
 /* 计数卡片里的标题与数字按基线定位（相对卡片顶），换字号时数字才不会上下飘 */
 #define GRID_TITLE_BASELINE 29
 #define GRID_VALUE_BASELINE 68
-#define CARD_PAD 10
+#define CARD_PAD 12
 
-/* 四个布局：桌宠区与四张状态卡整体换位置（上下对调 + 左右对调），每分钟轮换一次。
-   内容区是 y 48..479；左右布局按桌宠 3 : 卡片 1 分栏，桌宠保持 1.375×，卡片竖排变窄 */
+/* 四个布局：桌宠区与三张实时状态卡（异常/进行中/待操作）整体换位置，每分钟轮换一次。
+   横排 3 卡各宽 137px（间距 12，总宽 435）；竖排 3 卡各高 128px（间距 12，总高 408） */
 static const pet_ui_layout_t kLayouts[PET_UI_LAYOUT_COUNT] = {
     /* 0：桌宠在上、卡片横排在下 */
-    { 8, 62, 464, 320, 108, 79, 264, 286, 352, 22, 394, 436, 75, 100, 75, 12, false },
+    { 8, 62, 464, 320, 108, 79, 264, 286, 352, 22, 394, 435, 75, 137, 75, 12, false },
     /* 1：卡片横排在上、桌宠在下 */
-    { 8, 149, 464, 320, 108, 166, 264, 286, 352, 22, 62, 436, 75, 100, 75, 12, false },
+    { 8, 149, 464, 320, 108, 166, 264, 286, 352, 22, 62, 435, 75, 137, 75, 12, false },
     /* 2：桌宠在左、卡片竖排在右 */
-    { 8, 60, 340, 420, 46, 127, 264, 286, 352, 360, 65, 112, 410, 112, 95, 10, true },
+    { 8, 60, 340, 420, 46, 127, 264, 286, 352, 360, 65, 112, 408, 112, 128, 12, true },
     /* 3：卡片竖排在左、桌宠在右 */
-    { 132, 60, 340, 420, 170, 127, 264, 286, 352, 8, 65, 112, 410, 112, 95, 10, true },
+    { 132, 60, 340, 420, 170, 127, 264, 286, 352, 8, 65, 112, 408, 112, 128, 12, true },
 };
 
 /* 顶栏整条跑马灯：状态点 + 标签 + 时间 + 面板指示点 + 电池作为一个整体横向循环滚动，
@@ -103,8 +103,7 @@ static const pet_ui_layout_t kLayouts[PET_UI_LAYOUT_COUNT] = {
 #define COLOR_MUTED 0x8B8D98
 #define COLOR_TRACK 0x2C2C2E
 
-static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作",
-                                               "已结束"};
+static const char *const kTitles[COL_COUNT] = {"异常", "进行中", "待操作"};
 static const char *const kDisconnected = "未连接";
 
 /* 面板 1/2 文案全部 ASCII：不占主机下发的 32 个字形名额 */
@@ -137,17 +136,71 @@ static lv_obj_t *svc_tag[PET_UI_SVC_MAX];
 static lv_obj_t *svc_ms[PET_UI_SVC_MAX];
 static lv_obj_t *svc_model_lbl;
 
-/* 面板 3：时钟与番茄钟 */
-static lv_obj_t *pomo_badge;
-static lv_obj_t *pomo_rounds;
-static lv_obj_t *pomo_arc;
-static lv_obj_t *pomo_big_lbl;
-static lv_obj_t *pomo_sub_lbl;
-static lv_obj_t *pomo_btn_toggle;
-static lv_obj_t *pomo_btn_toggle_lbl;
-static lv_obj_t *pomo_btn_mode_lbl;
+/* 面板 3：今日 Agent 统计（替代旧番茄钟） */
+static lv_obj_t *daily_badge;
+static lv_obj_t *daily_clock;
+static lv_obj_t *daily_done_val;
+static lv_obj_t *daily_tok_val;
+static lv_obj_t *daily_tok_sub;
+static lv_obj_t *daily_in_lbl;
+static lv_obj_t *daily_out_lbl;
+static lv_obj_t *daily_bar_in;
+static lv_obj_t *daily_bar_out;
+static lv_obj_t *daily_time_val;
+static lv_obj_t *daily_cost_val;
 static char s_clock_hhmm[8];
-static pet_pomo_t s_pomo_state;
+static pet_daily_t s_daily_state;
+static bool s_daily_valid;
+static bool s_daily_offline;
+
+/* 面板 4：全息分光棱镜（纯黑防漏光 + RGB 色散光环 + 悬浮桌宠/大时钟 + IMU 视差） */
+#define PRISM_CX 240
+#define PRISM_CY 236
+#define PRISM_STAR_COUNT 4
+#define PRISM_SPEC_COUNT 5
+#define PRISM_PET_W 128
+#define PRISM_PET_H 139
+#define PRISM_PET_SCALE 171 /* 171/256 = 0.668x: 192x208 -> 128x139 */
+#define COLOR_PRISM_CYAN 0x00F0FF
+#define COLOR_PRISM_MAG  0xFF2D78
+#define COLOR_PRISM_MINT 0x00FFAA
+#define COLOR_PRISM_VIO  0x7B61FF
+#define COLOR_PRISM_DIM  0x16556B
+#define COLOR_PRISM_RING 0x0D2C38
+
+static lv_obj_t *prism_ring_bg;
+static lv_obj_t *prism_arc_r;
+static lv_obj_t *prism_arc_c;
+static lv_obj_t *prism_arc_b;
+static lv_obj_t *prism_arc_g;
+static lv_obj_t *prism_star[PRISM_STAR_COUNT];
+static lv_obj_t *prism_pet_clip;
+static lv_obj_t *prism_pet_img;
+static lv_obj_t *prism_top_badge;
+static lv_obj_t *prism_time_c;
+static lv_obj_t *prism_time_m;
+static lv_obj_t *prism_time_w;
+static lv_obj_t *prism_spec_box;
+static lv_obj_t *prism_spec_bar[PRISM_SPEC_COUNT];
+static lv_obj_t *prism_status_lbl;
+static lv_obj_t *prism_mirror_lbl;
+static int32_t s_prism_phase;
+static int s_prism_bob;
+static int s_prism_tilt_x;
+static int s_prism_tilt_y;
+static bool s_prism_anim_on;
+static bool s_has_pet_frame;
+static bool s_prism_connected;
+static pet_action_t s_prism_action;
+static uint16_t s_prism_counts[COL_COUNT];
+static uint8_t s_prism_mirror;
+
+static const char *const kMirrorNames[4] = {
+    "无", "水平", "垂直", "双向",
+};
+static const char *const kMirrorFull[4] = {
+    "镜像: 无", "镜像: 水平", "镜像: 垂直", "镜像: 双向",
+};
 
 static lv_obj_t *batt_body[BAR_COPIES];
 static lv_obj_t *batt_fill[BAR_COPIES];
@@ -215,7 +268,7 @@ static const char *const kTileCycle = "循环";
 static const char *const kTileSkin = "换肤";
 static const char *const kTileRotate = "旋转";
 static const char *const kTileMute = "声音";
-static const char *const kTilePomo = "番茄";
+static const char *const kTilePomo = "统计";
 static const char *const kTileImu = "手势";
 
 /* 下拉面板九宫格磁贴：上方 32x32 抗锯齿图标 + 下方 2 字中文 */
@@ -227,7 +280,7 @@ static const char *const kTiles[9] = {
 static const lv_image_dsc_t *const kTileIcons[9] = {
     &ui_icon_settings, &ui_icon_bright, &ui_icon_off,
     &ui_icon_cycle,    &ui_icon_skin,   &ui_icon_rotate,
-    &ui_icon_sound,    &ui_icon_pomo,   &ui_icon_imu,
+    &ui_icon_sound,    &ui_icon_daily,  &ui_icon_imu,
 };
 /* 磁贴序号 → 动作码；PET_UI_ACT_WAKE / PANEL_NEXT 不占磁贴，
    所以不能直接用序号当动作码 */
@@ -245,15 +298,19 @@ static const int kTileActs[9] = {
 #define COLOR_BTN 0x22222E
 #define COLOR_HANDLE 0x3A3A46
 
-/* 安卓通知栏风格：面板高度、九宫格圆形磁贴 */
-#define SHADE_H 400
+/* 安卓通知栏风格：面板高度、九宫格圆形磁贴 + 底部棱镜快捷双胶囊 */
+#define SHADE_H 456
 #define COLOR_TILE_IDLE 0x1A1A23 /* 占位磁贴预混实色，避免拖动时半透明混合 */
 #define TILE_D 88 /* 圆形磁贴直径 */
 #define TILE_COLS 3
 #define TILE_ROWS 3
 #define TILE_MX 54 /* (480 - 3*88) / 4 */
-#define TILE_MY 28
-#define TILE_Y0 56
+#define TILE_MY 18
+#define TILE_Y0 42
+#define PRISM_PILL_Y 366
+#define PRISM_PILL_W 178
+#define PRISM_PILL_H 52
+#define PRISM_PILL_GAP 16
 
 static const lv_font_t *s_font;
 static lv_obj_t *pull_strip;
@@ -286,15 +343,19 @@ static lv_obj_t *rotate_tile;
 static lv_obj_t *mute_tile;
 static lv_obj_t *imu_tile;
 static lv_obj_t *cycle_tile;
+static lv_obj_t *prism_pill;
+static lv_obj_t *mirror_pill;
 static bool s_rotate_on = true;
 static bool s_muted;
 static uint8_t s_sound_vol = 70;
 static bool s_imu_on = true;
 static bool s_cycle_on;
+static bool s_prism_on;
 static int32_t s_press_y;
 static bool s_press_tracking;
 
 static void settings_open(void);
+static void prism_set_anim(bool run);
 
 static void apply_font(lv_obj_t *obj)
 {
@@ -339,12 +400,41 @@ static void shade_anim_exec(void *var, int32_t v)
     shade_apply();
 }
 
+static void shade_destroy(void)
+{
+    if (!scrim) {
+        return;
+    }
+    if (shade) {
+        lv_anim_delete(shade, NULL);
+    }
+    lv_obj_delete(scrim);
+    scrim = NULL;
+    shade = NULL;
+    rotate_tile = NULL;
+    mute_tile = NULL;
+    imu_tile = NULL;
+    cycle_tile = NULL;
+    prism_pill = NULL;
+    mirror_pill = NULL;
+    s_shade_px = 0;
+    s_shade_drag = false;
+}
+
+static void prism_ensure(void);
+static void prism_destroy(void);
+static void refresh_prism_view(void);
+
 static void shade_anim_done(lv_anim_t *a)
 {
     (void)a;
     if (s_shade_px == 0) {
-        lv_obj_add_flag(scrim, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
+        shade_destroy();
+        if (s_panel == PET_UI_PANEL_PRISM) {
+            prism_ensure();
+            refresh_prism_view();
+            prism_set_anim(true);
+        }
     }
 }
 
@@ -413,14 +503,21 @@ static void shade_tile_click_cb(lv_event_t *e)
     int act = (int)(intptr_t)lv_event_get_user_data(e);
 
     if (act == PET_UI_ACT_SETTINGS) {
-        shade_slide_to(0);
+        shade_destroy();
         settings_open();
+        return;
+    }
+    if (act == PET_UI_ACT_PRISM) {
+        shade_destroy();
+        if (s_menu_cb) {
+            s_menu_cb(act);
+        }
         return;
     }
     /* 其余动作交给 main；除唤醒和开关类磁贴外都先收起面板 */
     if (act != PET_UI_ACT_WAKE && act != PET_UI_ACT_ROTATE &&
         act != PET_UI_ACT_MUTE && act != PET_UI_ACT_IMU_TOGGLE &&
-        act != PET_UI_ACT_CYCLE) {
+        act != PET_UI_ACT_CYCLE && act != PET_UI_ACT_MIRROR) {
         shade_slide_to(0);
     }
     if (s_menu_cb) {
@@ -513,6 +610,53 @@ static void shade_ensure(void)
         }
     }
 
+    /* 底部双胶囊：全息棱镜模式开关 + 硬件 MADCTL 镜像轴循环 */
+    {
+        static const int kPillActs[2] = {PET_UI_ACT_PRISM, PET_UI_ACT_MIRROR};
+        static const lv_image_dsc_t *const kPillIcons[2] = {
+            &ui_icon_prism, &ui_icon_mirror
+        };
+        static const char *const kPillLabels[2] = {"棱镜", "无"};
+
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *pill = lv_button_create(shade);
+            lv_obj_set_size(pill, PRISM_PILL_W, PRISM_PILL_H);
+            lv_obj_set_pos(pill, TILE_MX + i * (PRISM_PILL_W + PRISM_PILL_GAP),
+                           PRISM_PILL_Y);
+            lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+            lv_obj_set_style_border_width(pill, 1, LV_PART_MAIN);
+            lv_obj_set_style_border_color(pill, lv_color_hex(COLOR_PRISM_DIM),
+                                          LV_PART_MAIN);
+            lv_obj_set_style_shadow_width(pill, 0, LV_PART_MAIN);
+            lv_obj_set_style_bg_color(pill, lv_color_hex(COLOR_BTN),
+                                      LV_PART_MAIN);
+            lv_obj_set_style_pad_all(pill, 0, LV_PART_MAIN);
+
+            lv_obj_t *ic = lv_image_create(pill);
+            lv_image_set_src(ic, kPillIcons[i]);
+            lv_obj_set_size(ic, 28, 28);
+            lv_obj_align(ic, LV_ALIGN_LEFT_MID, 38, 0);
+            lv_obj_set_style_image_recolor(ic, lv_color_hex(COLOR_PRISM_CYAN),
+                                           LV_PART_MAIN);
+            lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, LV_PART_MAIN);
+
+            lbl = lv_label_create(pill);
+            lv_label_set_text(lbl, kPillLabels[i]);
+            lv_obj_set_style_text_font(lbl, &noto_ui_24, LV_PART_MAIN);
+            lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_TEXT),
+                                        LV_PART_MAIN);
+            lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 78, 0);
+
+            lv_obj_add_event_cb(pill, shade_tile_click_cb, LV_EVENT_CLICKED,
+                                (void *)(uintptr_t)kPillActs[i]);
+            if (i == 0) {
+                prism_pill = pill;
+            } else {
+                mirror_pill = pill;
+            }
+        }
+    }
+
     handle = lv_obj_create(shade);
     lv_obj_remove_style_all(handle);
     lv_obj_set_size(handle, 90, 6);
@@ -525,6 +669,7 @@ static void shade_ensure(void)
     pet_ui_set_sound_state(s_muted, s_sound_vol);
     pet_ui_set_imu_state(s_imu_on);
     pet_ui_set_cycle_state(s_cycle_on);
+    pet_ui_set_prism_state(s_prism_on, s_prism_mirror);
 }
 
 static void settings_close_cb(lv_event_t *e)
@@ -631,13 +776,23 @@ static void settings_open(void)
     }
 }
 
+static bool s_toy_mode;
+static void toy_update_time_label(void);
+
 static void pull_event_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t *indev = lv_event_get_indev(e);
     lv_point_t p;
 
+    if (s_toy_mode) {
+        return;
+    }
+
     if (code == LV_EVENT_PRESSED && indev) {
+        if (s_panel == PET_UI_PANEL_PRISM) {
+            prism_destroy();
+        }
         shade_ensure();
         lv_anim_delete(shade, NULL);
         lv_indev_get_point(indev, &p);
@@ -676,7 +831,7 @@ static void pet_tap_event_cb(lv_event_t *e)
 static lv_color_t col_color(int i)
 {
     static const uint32_t hex[COL_COUNT] = {
-        COLOR_ERROR, COLOR_RUNNING, COLOR_WAITING, COLOR_DONE,
+        COLOR_ERROR, COLOR_RUNNING, COLOR_WAITING,
     };
     return lv_color_hex(hex[i]);
 }
@@ -958,161 +1113,611 @@ static void build_panel_svc(lv_obj_t *parent)
     lv_label_set_text(svc_model_lbl, "--");
 }
 
-static void pomo_btn_cb(lv_event_t *e)
+static void fmt_tokens(char *out, size_t n, uint32_t tok)
 {
-    int act = (int)(intptr_t)lv_event_get_user_data(e);
-
-    if (s_menu_cb) {
-        s_menu_cb(act);
+    if (tok >= 1000000u) {
+        snprintf(out, n, "%lu.%luM", (unsigned long)(tok / 1000000u),
+                 (unsigned long)((tok % 1000000u) / 100000u));
+    } else if (tok >= 10000u) {
+        snprintf(out, n, "%lu.%luk", (unsigned long)(tok / 1000u),
+                 (unsigned long)((tok % 1000u) / 100u));
+    } else if (tok >= 1000u) {
+        snprintf(out, n, "%lu.%luk", (unsigned long)(tok / 1000u),
+                 (unsigned long)((tok % 1000u) / 100u));
+    } else {
+        snprintf(out, n, "%lu", (unsigned long)tok);
     }
 }
 
-static void refresh_pomo_view(void)
+static void refresh_daily_view(void)
 {
-    char buf[24];
-    uint32_t accent;
-    int pct = 0;
+    char buf[40];
+    char b_in[16];
+    char b_out[16];
 
-    if (!pomo_arc) {
+    if (!daily_done_val) {
         return;
     }
 
-    if (s_pomo_state.pomo_break) {
-        accent = COLOR_RUNNING;
-    } else if (s_pomo_state.pomo_running) {
-        accent = COLOR_ERROR;
+    if (s_daily_offline) {
+        lv_label_set_text(daily_badge, "离线");
+        lv_obj_set_style_text_color(daily_badge, lv_color_hex(COLOR_WAITING),
+                                    LV_PART_MAIN);
     } else {
-        accent = COLOR_BATT_CHG;
+        lv_label_set_text(daily_badge, "今日统计");
+        lv_obj_set_style_text_color(daily_badge, lv_color_hex(COLOR_SECONDARY),
+                                    LV_PART_MAIN);
     }
 
-    if (s_pomo_state.pomo_running) {
-        lv_label_set_text(pomo_badge, s_pomo_state.pomo_break ? "休息中" : "专注中");
-    } else if (s_pomo_state.offline) {
-        lv_label_set_text(pomo_badge, "离线时钟");
+    lv_label_set_text(daily_clock, s_clock_hhmm[0] ? s_clock_hhmm : "--:--");
+
+    if (!s_daily_valid) {
+        lv_label_set_text(daily_done_val, "--");
+        lv_label_set_text(daily_tok_val, "--");
+        lv_label_set_text(daily_tok_sub, "IN --  OUT --");
+        lv_label_set_text(daily_in_lbl, "IN --");
+        lv_label_set_text(daily_out_lbl, "OUT --");
+        lv_obj_set_width(daily_bar_in, 0);
+        lv_obj_set_width(daily_bar_out, 0);
+        lv_label_set_text(daily_time_val, "--");
+        lv_label_set_text(daily_cost_val, "--");
+        return;
+    }
+
+    snprintf(buf, sizeof(buf), "%u", (unsigned)s_daily_state.done);
+    lv_label_set_text(daily_done_val, buf);
+
+    uint32_t total = s_daily_state.tokens_in + s_daily_state.tokens_out;
+    fmt_tokens(buf, sizeof(buf), total);
+    lv_label_set_text(daily_tok_val, buf);
+
+    fmt_tokens(b_in, sizeof(b_in), s_daily_state.tokens_in);
+    fmt_tokens(b_out, sizeof(b_out), s_daily_state.tokens_out);
+    snprintf(buf, sizeof(buf), "IN %s  OUT %s", b_in, b_out);
+    lv_label_set_text(daily_tok_sub, buf);
+
+    int in_pct = total > 0 ? (int)((uint64_t)s_daily_state.tokens_in * 100u / total) : 0;
+    int out_pct = total > 0 ? (100 - in_pct) : 0;
+    snprintf(buf, sizeof(buf), "IN %d%%", in_pct);
+    lv_label_set_text(daily_in_lbl, buf);
+    snprintf(buf, sizeof(buf), "OUT %d%%", out_pct);
+    lv_label_set_text(daily_out_lbl, buf);
+
+    const int bar_total_w = 432;
+    const int bar_gap = 4;
+    int in_w = total > 0 ? (bar_total_w * in_pct / 100) : 0;
+    int out_w = total > 0 ? (bar_total_w - in_w) : 0;
+    if (in_w > bar_gap && out_w > bar_gap) {
+        in_w -= bar_gap / 2;
+        out_w -= bar_gap / 2;
+        lv_obj_set_width(daily_bar_in, in_w);
+        lv_obj_set_x(daily_bar_out, in_w + bar_gap);
+        lv_obj_set_width(daily_bar_out, out_w);
     } else {
-        lv_label_set_text(pomo_badge, s_pomo_state.pomo_break ? "休息" : "番茄钟");
+        lv_obj_set_width(daily_bar_in, in_w);
+        lv_obj_set_x(daily_bar_out, in_w);
+        lv_obj_set_width(daily_bar_out, out_w);
     }
-    lv_obj_set_style_text_color(pomo_badge, lv_color_hex(accent), LV_PART_MAIN);
 
-    snprintf(buf, sizeof(buf), "#%u", (unsigned)s_pomo_state.rounds_done);
-    lv_label_set_text(pomo_rounds, buf);
-
-    if (s_pomo_state.total_sec > 0) {
-        pct = (int)(((uint32_t)s_pomo_state.remain_sec * 100) / s_pomo_state.total_sec);
-        if (pct > 100) {
-            pct = 100;
-        }
-    }
-    lv_arc_set_value(pomo_arc, pct);
-    lv_obj_set_style_arc_color(pomo_arc, lv_color_hex(accent), LV_PART_INDICATOR);
-
-    /* 离线未启动番茄钟且有有效 RTC 时间时，大号居中显示当前时钟；否则显示倒计时 */
-    if (!s_pomo_state.pomo_running && s_pomo_state.offline && s_clock_hhmm[0]) {
-        lv_label_set_text(pomo_big_lbl, s_clock_hhmm);
-        snprintf(buf, sizeof(buf), "番茄 %02u:%02u",
-                 (unsigned)(s_pomo_state.remain_sec / 60),
-                 (unsigned)(s_pomo_state.remain_sec % 60));
-        lv_label_set_text(pomo_sub_lbl, buf);
+    if (s_daily_state.active_min >= 60) {
+        snprintf(buf, sizeof(buf), "%uh %um",
+                 (unsigned)(s_daily_state.active_min / 60),
+                 (unsigned)(s_daily_state.active_min % 60));
     } else {
-        snprintf(buf, sizeof(buf), "%02u:%02u",
-                 (unsigned)(s_pomo_state.remain_sec / 60),
-                 (unsigned)(s_pomo_state.remain_sec % 60));
-        lv_label_set_text(pomo_big_lbl, buf);
-        if (s_clock_hhmm[0]) {
-            snprintf(buf, sizeof(buf), "时钟 %s", s_clock_hhmm);
-            lv_label_set_text(pomo_sub_lbl, buf);
-        } else {
-            lv_label_set_text(pomo_sub_lbl,
-                              s_pomo_state.pomo_running ? "计时中" : "准备就绪");
-        }
+        snprintf(buf, sizeof(buf), "%um", (unsigned)s_daily_state.active_min);
     }
+    lv_label_set_text(daily_time_val, buf);
 
-    lv_label_set_text(pomo_btn_toggle_lbl,
-                      s_pomo_state.pomo_running ? "暂停" : "开始");
-    lv_obj_set_style_bg_color(pomo_btn_toggle,
-                              lv_color_hex(s_pomo_state.pomo_running ? 0x3A2E14 : 0x1E3A2F),
-                              LV_PART_MAIN);
-    lv_obj_set_style_text_color(pomo_btn_toggle_lbl,
-                                lv_color_hex(s_pomo_state.pomo_running ? COLOR_WAITING
-                                                                       : COLOR_RUNNING),
-                                LV_PART_MAIN);
-    lv_label_set_text(pomo_btn_mode_lbl,
-                      s_pomo_state.pomo_break ? "专注" : "休息");
+    if (s_daily_state.cost_cents >= 0) {
+        snprintf(buf, sizeof(buf), "$%ld.%02ld",
+                 (long)(s_daily_state.cost_cents / 100),
+                 (long)(s_daily_state.cost_cents % 100));
+        lv_label_set_text(daily_cost_val, buf);
+    } else {
+        lv_label_set_text(daily_cost_val, "--");
+    }
 }
 
 static void build_panel_pomo(lv_obj_t *parent)
 {
-    lv_obj_t *btn;
-    lv_obj_t *lbl;
+    lv_obj_t *c;
+    lv_obj_t *t;
+    lv_obj_t *track;
 
-    pomo_badge = make_label(parent, 24, 62, 220, COLOR_BATT_CHG);
-    lv_obj_set_style_text_align(pomo_badge, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
-    lv_obj_set_style_text_font(pomo_badge, &noto_ui_24, LV_PART_MAIN);
-    lv_label_set_text(pomo_badge, "番茄钟");
+    /* 顶部汇总行：左侧标题/离线态，右侧 RTC 时钟 */
+    daily_badge = make_label(parent, 16, 58, 220, COLOR_SECONDARY);
+    lv_obj_set_style_text_align(daily_badge, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_badge, &noto_ui_24, LV_PART_MAIN);
+    lv_label_set_text(daily_badge, "今日统计");
 
-    pomo_rounds = make_label(parent, 340, 62, 116, COLOR_SECONDARY);
-    lv_obj_set_style_text_align(pomo_rounds, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
-    lv_obj_set_style_text_font(pomo_rounds, &noto_ui_24, LV_PART_MAIN);
-    lv_label_set_text(pomo_rounds, "#0");
+    daily_clock = make_label(parent, 320, 58, 144, COLOR_TEXT);
+    lv_obj_set_style_text_align(daily_clock, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_clock, &noto_24, LV_PART_MAIN);
+    lv_label_set_text(daily_clock, "--:--");
 
-    pomo_arc = lv_arc_create(parent);
-    lv_obj_set_size(pomo_arc, 246, 246);
-    lv_obj_set_pos(pomo_arc, (PET_UI_SCREEN_W - 246) / 2, 102);
-    lv_arc_set_range(pomo_arc, 0, 100);
-    lv_arc_set_bg_angles(pomo_arc, 0, 360);
-    lv_arc_set_rotation(pomo_arc, 270);
-    lv_arc_set_value(pomo_arc, 100);
-    lv_obj_remove_style(pomo_arc, NULL, LV_PART_KNOB);
-    lv_obj_set_clickable(pomo_arc, false);
-    lv_obj_set_style_arc_width(pomo_arc, 14, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(pomo_arc, 14, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(pomo_arc, lv_color_hex(COLOR_TRACK), LV_PART_MAIN);
-    lv_obj_set_style_arc_color(pomo_arc, lv_color_hex(COLOR_BATT_CHG), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_rounded(pomo_arc, true, LV_PART_INDICATOR);
+    /* 上排左卡：今日完成数（主亮点） */
+    c = make_plain(parent, 8, 98, 226, 138);
+    lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
 
-    /* 大号时间含冒号，必须用带冒号的 montserrat_48（noto_48 仅含数字） */
-    pomo_big_lbl = make_label(parent, 90, 186, 300, COLOR_TEXT);
-    lv_obj_set_style_text_font(pomo_big_lbl, &lv_font_montserrat_48, LV_PART_MAIN);
-    lv_label_set_text(pomo_big_lbl, "25:00");
+    t = make_label(c, 16, 14, 194, COLOR_SECONDARY);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(t, "完成");
 
-    pomo_sub_lbl = make_label(parent, 120, 250, 240, COLOR_SECONDARY);
-    lv_obj_set_style_text_font(pomo_sub_lbl, &noto_ui_24, LV_PART_MAIN);
-    lv_label_set_text(pomo_sub_lbl, "准备就绪");
+    daily_done_val = make_label(c, 16, 46, 194, COLOR_RUNNING);
+    lv_obj_set_style_text_align(daily_done_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_done_val, &noto_48, LV_PART_MAIN);
+    lv_label_set_text(daily_done_val, "--");
 
-    /* 底部三枚触控按钮：开始/暂停、重置、休息/专注 */
-    static const int kBtnX[3] = {24, 174, 324};
-    static const int kBtnActs[3] = {
-        PET_UI_ACT_POMO_TOGGLE, PET_UI_ACT_POMO_RESET, PET_UI_ACT_POMO_MODE
-    };
-    static const char *const kBtnText[3] = {"开始", "重置", "休息"};
+    t = make_label(c, 16, 106, 194, COLOR_MUTED);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(t, "今日已完成");
 
-    for (int i = 0; i < 3; i++) {
-        btn = make_button(parent, 132, 60);
-        lv_obj_set_pos(btn, kBtnX[i], 382);
-        lv_obj_set_style_radius(btn, 18, LV_PART_MAIN);
-        lv_obj_add_event_cb(btn, pomo_btn_cb, LV_EVENT_CLICKED,
-                            (void *)(uintptr_t)kBtnActs[i]);
-        lbl = lv_label_create(btn);
-        lv_label_set_text(lbl, kBtnText[i]);
-        lv_obj_set_style_text_font(lbl, &noto_ui_24, LV_PART_MAIN);
-        lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
-        lv_obj_center(lbl);
-        if (i == 0) {
-            pomo_btn_toggle = btn;
-            pomo_btn_toggle_lbl = lbl;
-        } else if (i == 2) {
-            pomo_btn_mode_lbl = lbl;
-        }
-    }
+    /* 上排右卡：今日 Token 总量 */
+    c = make_plain(parent, 246, 98, 226, 138);
+    lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
 
-    s_pomo_state.remain_sec = 25 * 60;
-    s_pomo_state.total_sec = 25 * 60;
-    refresh_pomo_view();
+    t = make_label(c, 16, 14, 194, COLOR_SECONDARY);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(t, "Token");
+
+    daily_tok_val = make_label(c, 16, 54, 194, COLOR_PRISM_CYAN);
+    lv_obj_set_style_text_align(daily_tok_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_tok_val, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_label_set_text(daily_tok_val, "--");
+
+    daily_tok_sub = make_label(c, 16, 106, 194, COLOR_MUTED);
+    lv_obj_set_style_text_align(daily_tok_sub, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_tok_sub, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_label_set_text(daily_tok_sub, "IN --  OUT --");
+
+    /* 中排通栏：输入 / 输出 Token 比例条 */
+    c = make_plain(parent, 8, 248, 464, 82);
+    lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
+
+    daily_in_lbl = make_label(c, 16, 16, 180, COLOR_PRISM_CYAN);
+    lv_obj_set_style_text_align(daily_in_lbl, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_in_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_label_set_text(daily_in_lbl, "IN --");
+
+    daily_out_lbl = make_label(c, 268, 16, 180, COLOR_PRISM_VIO);
+    lv_obj_set_style_text_align(daily_out_lbl, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_out_lbl, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_label_set_text(daily_out_lbl, "OUT --");
+
+    track = make_plain(c, 16, 46, 432, 16);
+    lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(track, lv_color_hex(COLOR_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, LV_PART_MAIN);
+
+    daily_bar_in = make_plain(track, 0, 0, 0, 16);
+    lv_obj_set_style_radius(daily_bar_in, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(daily_bar_in, lv_color_hex(COLOR_PRISM_CYAN), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(daily_bar_in, LV_OPA_COVER, LV_PART_MAIN);
+
+    daily_bar_out = make_plain(track, 0, 0, 0, 16);
+    lv_obj_set_style_radius(daily_bar_out, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(daily_bar_out, lv_color_hex(COLOR_PRISM_VIO), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(daily_bar_out, LV_OPA_COVER, LV_PART_MAIN);
+
+    /* 下排左卡：活跃时长 */
+    c = make_plain(parent, 8, 342, 226, 122);
+    lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
+
+    t = make_label(c, 16, 18, 194, COLOR_SECONDARY);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(t, "活跃时长");
+
+    daily_time_val = make_label(c, 16, 56, 194, COLOR_TEXT);
+    lv_obj_set_style_text_align(daily_time_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_time_val, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_label_set_text(daily_time_val, "--");
+
+    /* 下排右卡：估算费用 */
+    c = make_plain(parent, 246, 342, 226, 122);
+    lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
+
+    t = make_label(c, 16, 18, 194, COLOR_SECONDARY);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(t, "估算费用");
+
+    daily_cost_val = make_label(c, 16, 56, 194, COLOR_WAITING);
+    lv_obj_set_style_text_align(daily_cost_val, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
+    lv_obj_set_style_text_font(daily_cost_val, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_label_set_text(daily_cost_val, "--");
+
+    s_daily_state.cost_cents = -1;
+    refresh_daily_view();
 }
 
-/* 面板常驻、只切显隐：反复 create/delete 会在 32KB 池里抖出碎片 */
+/* ---------------- 面板 4：全息分光棱镜 ---------------- */
+
+static const struct {
+    int16_t dx;
+    int16_t dy;
+    uint8_t size;
+    int8_t depth; /* 视差权重：10 = 1.0x */
+    uint32_t color;
+} kPrismStars[PRISM_STAR_COUNT] = {
+    { -156,  -84, 6,  7, COLOR_PRISM_CYAN },
+    {  158,  -72, 5, -5, COLOR_PRISM_MAG  },
+    { -144,  112, 5, -4, COLOR_PRISM_MINT },
+    {  148,  106, 6,  8, COLOR_PRISM_VIO  },
+};
+
+static const uint32_t kSpecColors[PRISM_SPEC_COUNT] = {
+    COLOR_PRISM_CYAN, 0x4C8BFF, COLOR_PRISM_VIO, COLOR_PRISM_MAG, COLOR_PRISM_MINT,
+};
+
+static void prism_apply_positions(void)
+{
+    int tx = s_prism_tilt_x;
+    int ty = s_prism_tilt_y;
+    int time_y;
+    int time_split;
+
+    if (!prism_ring_bg) {
+        return;
+    }
+
+    lv_obj_set_pos(prism_ring_bg, PRISM_CX - 172 - tx / 4,
+                   PRISM_CY - 172 - ty / 4);
+    lv_obj_set_pos(prism_arc_r, PRISM_CX - 164 - tx / 3,
+                   PRISM_CY - 164 - ty / 3);
+    lv_obj_set_pos(prism_arc_c, PRISM_CX - 153 + (tx * 3) / 10,
+                   PRISM_CY - 153 + (ty * 3) / 10);
+    lv_obj_set_pos(prism_arc_b, PRISM_CX - 153 + (tx * 2) / 10,
+                   PRISM_CY - 153 + (ty * 2) / 10);
+    lv_obj_set_pos(prism_arc_g, PRISM_CX - 141 + tx / 2,
+                   PRISM_CY - 141 + ty / 2);
+
+    for (int i = 0; i < PRISM_STAR_COUNT; i++) {
+        int px = PRISM_CX + kPrismStars[i].dx - kPrismStars[i].size / 2 +
+                 (tx * kPrismStars[i].depth) / 10;
+        int py = PRISM_CY + kPrismStars[i].dy - kPrismStars[i].size / 2 +
+                 (ty * kPrismStars[i].depth) / 10;
+        lv_obj_set_pos(prism_star[i], px, py);
+    }
+
+    /* 桌宠视窗胶囊：随呼吸上下微浮 */
+    lv_obj_set_pos(prism_pet_clip,
+                   PRISM_CX - (PRISM_PET_W + 6) / 2 + (tx * 6) / 10,
+                   104 + s_prism_bob + (ty * 6) / 10);
+
+    if (s_has_pet_frame) {
+        time_y = 266;
+        time_split = 3;
+    } else {
+        time_y = 186;
+        time_split = 4;
+    }
+
+    /* RGB 三层色散时钟：青色左偏、品红右偏、纯白前景主层 */
+    lv_obj_set_pos(prism_time_c, 60 - time_split + tx,
+                   time_y - 1 + ty);
+    lv_obj_set_pos(prism_time_m, 60 + time_split + tx,
+                   time_y + 1 + ty);
+    lv_obj_set_pos(prism_time_w, 60 + tx, time_y + ty);
+
+    lv_obj_set_pos(prism_top_badge, 120 + (tx * 7) / 10,
+                   152 + (ty * 7) / 10);
+    lv_obj_set_pos(prism_spec_box, PRISM_CX - 82 + (tx * 8) / 10,
+                   268 + (ty * 8) / 10);
+    lv_obj_set_pos(prism_status_lbl, 90 + (tx * 8) / 10,
+                   (s_has_pet_frame ? 338 : 292) + (ty * 8) / 10);
+}
+
+static void prism_anim_cb(void *var, int32_t v)
+{
+    int deg = (int)(v % 360);
+    int bob_phase = (int)((v / 2) % 360);
+    /* LVGL 整型 sin：返回 -32768..32767，折算成 ±4px 悬浮呼吸 */
+    int bob = (int)((lv_trigo_sin(bob_phase) * 4) / LV_TRIGO_SIN_MAX);
+
+    (void)var;
+    s_prism_phase = deg;
+    s_prism_bob = bob;
+
+    lv_arc_set_rotation(prism_arc_r, (uint32_t)deg);
+    lv_arc_set_rotation(prism_arc_c, (uint32_t)((360 - (deg * 3) / 2 % 360) % 360));
+    lv_arc_set_rotation(prism_arc_b, (uint32_t)((180 + (360 - (deg * 3) / 2 % 360)) % 360));
+    lv_arc_set_rotation(prism_arc_g, (uint32_t)((90 + deg / 2) % 360));
+    lv_obj_set_y(prism_pet_clip, 104 + s_prism_bob + (s_prism_tilt_y * 6) / 10);
+}
+
+static void prism_set_anim(bool run)
+{
+    lv_anim_t a;
+
+    if (!prism_arc_r || run == s_prism_anim_on) {
+        return;
+    }
+    s_prism_anim_on = run;
+    if (!run) {
+        lv_anim_delete(prism_arc_r, prism_anim_cb);
+        return;
+    }
+
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, prism_arc_r);
+    lv_anim_set_exec_cb(&a, prism_anim_cb);
+    lv_anim_set_values(&a, s_prism_phase, s_prism_phase + 720);
+    lv_anim_set_duration(&a, 18000);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_linear);
+    lv_anim_start(&a);
+}
+
+static void refresh_prism_view(void)
+{
+    uint32_t c_main = COLOR_PRISM_CYAN;
+    uint32_t c_alt = COLOR_PRISM_MAG;
+    uint32_t c_sub = COLOR_PRISM_MINT;
+    uint32_t c_hi = COLOR_PRISM_VIO;
+    char status_buf[40];
+    const char *clk;
+
+    if (!prism_ring_bg) {
+        return;
+    }
+
+    /* 状态驱动棱镜光谱色系 */
+    if (s_prism_connected) {
+        switch (s_prism_action) {
+        case PET_ACTION_FAILED:
+            c_main = COLOR_ERROR;
+            c_alt = COLOR_PRISM_MAG;
+            c_sub = 0x4C6FFF;
+            c_hi = 0xFF8A80;
+            snprintf(status_buf, sizeof(status_buf), "异常 · %u",
+                     (unsigned)s_prism_counts[0]);
+            break;
+        case PET_ACTION_WAITING:
+            c_main = COLOR_WAITING;
+            c_alt = 0xFF7A00;
+            c_sub = COLOR_PRISM_CYAN;
+            c_hi = COLOR_PRISM_MAG;
+            snprintf(status_buf, sizeof(status_buf), "待操作 · %u",
+                     (unsigned)s_prism_counts[2]);
+            break;
+        case PET_ACTION_RUNNING:
+            c_main = COLOR_PRISM_CYAN;
+            c_alt = COLOR_PRISM_MINT;
+            c_sub = COLOR_PRISM_VIO;
+            c_hi = 0x4C8BFF;
+            snprintf(status_buf, sizeof(status_buf), "进行中 · %u",
+                     (unsigned)s_prism_counts[1]);
+            break;
+        default:
+            snprintf(status_buf, sizeof(status_buf), "全息待机");
+            break;
+        }
+    } else {
+        snprintf(status_buf, sizeof(status_buf), "全息棱镜");
+    }
+
+    lv_obj_set_style_arc_color(prism_arc_c, lv_color_hex(c_main), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(prism_arc_r, lv_color_hex(c_alt), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(prism_arc_g, lv_color_hex(c_sub), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(prism_arc_b, lv_color_hex(c_hi), LV_PART_INDICATOR);
+    lv_obj_set_style_border_color(prism_pet_clip, lv_color_hex(c_main), LV_PART_MAIN);
+    lv_obj_set_style_text_color(prism_time_c, lv_color_hex(c_main), LV_PART_MAIN);
+    lv_obj_set_style_text_color(prism_time_m, lv_color_hex(c_alt), LV_PART_MAIN);
+    lv_obj_set_style_text_color(prism_status_lbl, lv_color_hex(c_main), LV_PART_MAIN);
+    lv_obj_set_style_text_color(prism_top_badge, lv_color_hex(c_sub), LV_PART_MAIN);
+
+    clk = s_clock_hhmm[0] ? s_clock_hhmm : "--:--";
+    lv_label_set_text(prism_time_c, clk);
+    lv_label_set_text(prism_time_m, clk);
+    lv_label_set_text(prism_time_w, clk);
+    lv_label_set_text(prism_status_lbl, status_buf);
+    lv_label_set_text(prism_mirror_lbl, kMirrorFull[s_prism_mirror & 3]);
+
+    if (s_has_pet_frame) {
+        lv_image_set_src(prism_pet_img, &frame_dsc);
+        lv_obj_set_hidden(prism_pet_clip, false);
+        lv_obj_set_hidden(prism_pet_img, false);
+        lv_obj_set_hidden(prism_top_badge, true);
+        lv_obj_set_hidden(prism_spec_box, true);
+    } else {
+        lv_obj_set_hidden(prism_pet_clip, true);
+        lv_obj_set_hidden(prism_pet_img, true);
+        lv_obj_set_hidden(prism_top_badge, false);
+        lv_obj_set_hidden(prism_spec_box, false);
+    }
+
+    prism_apply_positions();
+}
+
+static lv_obj_t *make_prism_arc(lv_obj_t *parent, int size, int width,
+                                uint32_t hex, int rot, int sweep)
+{
+    lv_obj_t *a = lv_arc_create(parent);
+    lv_obj_set_size(a, size, size);
+    lv_obj_set_pos(a, PRISM_CX - size / 2, PRISM_CY - size / 2);
+    lv_obj_clear_flag(a, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_style(a, NULL, LV_PART_KNOB);
+    lv_arc_set_range(a, 0, 100);
+    lv_arc_set_value(a, 100);
+    lv_arc_set_rotation(a, rot);
+    lv_arc_set_bg_angles(a, 0, 0);
+    lv_arc_set_angles(a, 0, sweep);
+    lv_obj_set_style_arc_width(a, 0, LV_PART_MAIN);
+    lv_obj_set_style_arc_opa(a, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(a, width, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(a, lv_color_hex(hex), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(a, true, LV_PART_INDICATOR);
+    return a;
+}
+
+static const lv_point_precise_t kCornerPts[4][3] = {
+    { {56, 82},  {56, 56},  {82, 56}  },
+    { {398, 56}, {424, 56}, {424, 82} },
+    { {56, 398}, {56, 424}, {82, 424} },
+    { {398, 424},{424, 424},{424, 398}},
+};
+
+static void build_panel_prism(lv_obj_t *parent)
+{
+    /* 四角光学对准框：每角用 1 个 lv_line（共 4 对象），框住 30~40mm 胶合棱镜安全投射区 */
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *ln = lv_line_create(parent);
+        lv_line_set_points(ln, kCornerPts[i], 3);
+        lv_obj_set_style_line_color(ln, lv_color_hex(COLOR_PRISM_DIM), LV_PART_MAIN);
+        lv_obj_set_style_line_width(ln, 2, LV_PART_MAIN);
+        lv_obj_set_style_line_rounded(ln, true, LV_PART_MAIN);
+    }
+
+    /* 外圈暗青基准环 */
+    prism_ring_bg = make_plain(parent, PRISM_CX - 172, PRISM_CY - 172, 344, 344);
+    lv_obj_set_style_radius(prism_ring_bg, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_border_width(prism_ring_bg, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(prism_ring_bg, lv_color_hex(COLOR_PRISM_RING),
+                                  LV_PART_MAIN);
+    lv_obj_set_style_border_opa(prism_ring_bg, LV_OPA_COVER, LV_PART_MAIN);
+
+    /* RGB 分光色散轨道环 */
+    prism_arc_r = make_prism_arc(parent, 328, 4, COLOR_PRISM_MAG, 22, 108);
+    prism_arc_c = make_prism_arc(parent, 306, 6, COLOR_PRISM_CYAN, 200, 152);
+    prism_arc_b = make_prism_arc(parent, 306, 3, COLOR_PRISM_VIO, 20, 62);
+    prism_arc_g = make_prism_arc(parent, 282, 3, COLOR_PRISM_MINT, 115, 92);
+
+    /* 悬浮全息粒子 */
+    for (int i = 0; i < PRISM_STAR_COUNT; i++) {
+        prism_star[i] = make_plain(parent, 0, 0, kPrismStars[i].size,
+                                   kPrismStars[i].size);
+        lv_obj_set_style_radius(prism_star[i], LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(prism_star[i], lv_color_hex(kPrismStars[i].color),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(prism_star[i], 210, LV_PART_MAIN);
+    }
+
+    /* 悬浮桌宠胶囊视窗：不开启 clip_corner（LVGL 9 会申请整块离屏层，易撑爆 80KB 池） */
+    prism_pet_clip = make_plain(parent, PRISM_CX - (PRISM_PET_W + 6) / 2, 104,
+                                PRISM_PET_W + 6, PRISM_PET_H + 6);
+    lv_obj_set_style_radius(prism_pet_clip, 6, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(prism_pet_clip, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(prism_pet_clip, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(prism_pet_clip, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(prism_pet_clip, lv_color_hex(COLOR_PRISM_CYAN),
+                                  LV_PART_MAIN);
+    lv_obj_set_style_border_opa(prism_pet_clip, 190, LV_PART_MAIN);
+    lv_obj_set_clickable(prism_pet_clip, true);
+    lv_obj_add_event_cb(prism_pet_clip, pet_tap_event_cb, LV_EVENT_CLICKED, NULL);
+
+    prism_pet_img = lv_image_create(prism_pet_clip);
+    lv_obj_set_clickable(prism_pet_img, false);
+    lv_obj_set_pos(prism_pet_img, 3, 3);
+    lv_image_set_pivot(prism_pet_img, 0, 0);
+    lv_image_set_scale(prism_pet_img, PRISM_PET_SCALE);
+    lv_image_set_antialias(prism_pet_img, false);
+    lv_obj_set_hidden(prism_pet_img, true);
+
+    /* 无桌宠时的顶部徽标 */
+    prism_top_badge = make_label(parent, 120, 152, 240, COLOR_PRISM_MINT);
+    lv_obj_set_style_text_font(prism_top_badge, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_top_badge, 4, LV_PART_MAIN);
+    lv_label_set_text(prism_top_badge, "HOLO PRISM");
+
+    /* RGB 三层色散大时钟（noto_prism_68，锐利不虚化） */
+    prism_time_c = make_label(parent, 56, 186, 360, COLOR_PRISM_CYAN);
+    lv_obj_set_style_text_font(prism_time_c, &noto_prism_68, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_c, 4, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(prism_time_c, 190, LV_PART_MAIN);
+    lv_label_set_text(prism_time_c, "--:--");
+
+    prism_time_m = make_label(parent, 64, 186, 360, COLOR_PRISM_MAG);
+    lv_obj_set_style_text_font(prism_time_m, &noto_prism_68, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_m, 4, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(prism_time_m, 190, LV_PART_MAIN);
+    lv_label_set_text(prism_time_m, "--:--");
+
+    prism_time_w = make_label(parent, 60, 186, 360, COLOR_TEXT);
+    lv_obj_set_style_text_font(prism_time_w, &noto_prism_68, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_w, 4, LV_PART_MAIN);
+    lv_label_set_text(prism_time_w, "--:--");
+
+    /* 无桌宠时的彩虹分光条 */
+    prism_spec_box = make_plain(parent, PRISM_CX - 82, 268, 164, 8);
+    for (int i = 0; i < PRISM_SPEC_COUNT; i++) {
+        prism_spec_bar[i] = make_plain(prism_spec_box, i * 34, 2, 28, 4);
+        lv_obj_set_style_radius(prism_spec_bar[i], LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(prism_spec_bar[i], lv_color_hex(kSpecColors[i]),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(prism_spec_bar[i], LV_OPA_COVER, LV_PART_MAIN);
+    }
+
+    /* 状态提示文字 */
+    prism_status_lbl = make_label(parent, 90, 292, 300, COLOR_PRISM_CYAN);
+    lv_obj_set_style_text_font(prism_status_lbl, &noto_ui_24, LV_PART_MAIN);
+    lv_label_set_text(prism_status_lbl, "全息棱镜");
+
+    /* 底部极暗镜像轴提示：放在外环正下方（底部对准框之间），避免与旋转光环重叠 */
+    prism_mirror_lbl = make_label(parent, 140, 422, 200, 0x3D6D7E);
+    lv_obj_set_style_text_font(prism_mirror_lbl, &noto_ui_16, LV_PART_MAIN);
+    lv_label_set_text(prism_mirror_lbl, kMirrorFull[0]);
+
+    refresh_prism_view();
+}
+
+static void prism_destroy(void)
+{
+    if (!prism_ring_bg) {
+        return;
+    }
+    prism_set_anim(false);
+    lv_obj_clean(panel[PET_UI_PANEL_PRISM]);
+    prism_ring_bg = NULL;
+    prism_arc_r = NULL;
+    prism_arc_c = NULL;
+    prism_arc_b = NULL;
+    prism_arc_g = NULL;
+    memset(prism_star, 0, sizeof(prism_star));
+    prism_pet_clip = NULL;
+    prism_pet_img = NULL;
+    prism_top_badge = NULL;
+    prism_time_c = NULL;
+    prism_time_m = NULL;
+    prism_time_w = NULL;
+    prism_spec_box = NULL;
+    memset(prism_spec_bar, 0, sizeof(prism_spec_bar));
+    prism_status_lbl = NULL;
+    prism_mirror_lbl = NULL;
+}
+
+static void prism_ensure(void)
+{
+    if (prism_ring_bg || !panel[PET_UI_PANEL_PRISM]) {
+        return;
+    }
+    build_panel_prism(panel[PET_UI_PANEL_PRISM]);
+}
+
+/* 面板常驻、只切显隐；面板 4 全息棱镜按需创建/销毁，零常驻 LVGL 内存 */
 static void apply_panel(void)
 {
+    bool is_prism = (s_panel == PET_UI_PANEL_PRISM);
+
+    if (is_prism) {
+        prism_ensure();
+    } else {
+        prism_destroy();
+    }
+
     for (int i = 0; i < PET_UI_PANEL_COUNT; i++) {
         lv_obj_set_hidden(panel[i], i != s_panel);
         for (int c = 0; c < BAR_COPIES; c++) {
@@ -1122,6 +1727,13 @@ static void apply_panel(void)
                                       LV_PART_MAIN);
         }
     }
+    /* 全息棱镜面板隐藏顶栏跑马灯以保持纯黑无杂光，pull_strip 仍保留在顶部可下拉开菜单 */
+    lv_obj_set_hidden(bar_view, is_prism);
+    prism_set_anim(is_prism);
+    if (is_prism) {
+        refresh_prism_view();
+    }
+    pet_ui_set_prism_state(is_prism, s_prism_mirror);
 }
 
 static char s_bar_text[PET_UI_LABEL_MAX];
@@ -1291,6 +1903,7 @@ void pet_ui_init(void)
     ESP_LOGI(TAG, "BOOTSTEP panel_svc ok");
     build_panel_pomo(panel[3]);
     ESP_LOGI(TAG, "BOOTSTEP panel_pomo ok");
+    /* panel[4] 全息棱镜按需创建，开机不占 LVGL 静态池 */
 
     /* 手势条最后建，保证盖在三个面板之上；按住下拉开菜单 */
     pull_strip = make_plain(root, 0, 0, PET_UI_SCREEN_W, PET_UI_BAR_H);
@@ -1401,6 +2014,13 @@ void pet_ui_set_status(const pet_status_t *st)
         lv_label_set_text(col_value[i], buf);
         place_card_text(i); /* 计数变了字号，基线要跟着重算 */
     }
+
+    s_prism_connected = st->connected;
+    s_prism_action = st->action;
+    memcpy(s_prism_counts, st->counts, sizeof(s_prism_counts));
+    if (s_panel == PET_UI_PANEL_PRISM) {
+        refresh_prism_view();
+    }
 }
 
 void pet_ui_set_time(const char *hhmm)
@@ -1416,7 +2036,12 @@ void pet_ui_set_time(const char *hhmm)
         }
     }
     if (s_panel == 3) {
-        refresh_pomo_view();
+        refresh_daily_view();
+    } else if (s_panel == PET_UI_PANEL_PRISM) {
+        refresh_prism_view();
+    }
+    if (s_toy_mode) {
+        toy_update_time_label();
     }
 }
 
@@ -1455,15 +2080,23 @@ void pet_ui_set_battery(uint8_t pct, bool charging)
 void pet_ui_show_frame(const uint8_t *rgb565)
 {
     frame_dsc.data = rgb565;
+    s_has_pet_frame = true;
     lv_image_set_src(pet_img, &frame_dsc);
     lv_obj_set_hidden(pet_img, false);
     lv_obj_invalidate(pet_img);
+    if (s_panel == PET_UI_PANEL_PRISM) {
+        refresh_prism_view();
+    }
 }
 
 void pet_ui_clear_pet(void)
 {
+    s_has_pet_frame = false;
     lv_obj_set_hidden(pet_img, true);
     lv_obj_invalidate(pet_img);
+    if (s_panel == PET_UI_PANEL_PRISM) {
+        refresh_prism_view();
+    }
 }
 
 void pet_ui_set_click_cb(void (*cb)(void))
@@ -1768,6 +2401,69 @@ void pet_ui_set_cycle_state(bool on)
     }
 }
 
+void pet_ui_set_prism_state(bool active, uint8_t mirror)
+{
+    s_prism_on = active;
+    s_prism_mirror = mirror & 3;
+    if (prism_mirror_lbl) {
+        lv_label_set_text(prism_mirror_lbl, kMirrorFull[s_prism_mirror]);
+    }
+    if (prism_pill) {
+        lv_color_t fg = lv_color_hex(active ? COLOR_PRISM_CYAN : COLOR_MUTED);
+        lv_obj_set_style_bg_color(prism_pill,
+                                  lv_color_hex(active ? 0x0F2F38 : COLOR_BTN),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_border_color(prism_pill,
+                                      lv_color_hex(active ? COLOR_PRISM_CYAN
+                                                          : COLOR_PRISM_DIM),
+                                      LV_PART_MAIN);
+        lv_obj_t *ic = lv_obj_get_child(prism_pill, 0);
+        lv_obj_t *lbl = lv_obj_get_child(prism_pill, 1);
+        if (ic) {
+            lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
+        }
+        if (lbl) {
+            lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
+        }
+    }
+    if (mirror_pill) {
+        bool mir_on = s_prism_mirror != 0;
+        lv_color_t fg = lv_color_hex(mir_on ? COLOR_PRISM_MAG : COLOR_TEXT);
+        lv_obj_set_style_bg_color(mirror_pill,
+                                  lv_color_hex(mir_on ? 0x321426 : COLOR_BTN),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_border_color(mirror_pill,
+                                      lv_color_hex(mir_on ? COLOR_PRISM_MAG
+                                                          : COLOR_PRISM_DIM),
+                                      LV_PART_MAIN);
+        lv_obj_t *ic = lv_obj_get_child(mirror_pill, 0);
+        lv_obj_t *lbl = lv_obj_get_child(mirror_pill, 1);
+        if (ic) {
+            lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
+        }
+        if (lbl) {
+            lv_label_set_text(lbl, kMirrorNames[s_prism_mirror]);
+            lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
+        }
+    }
+}
+
+void pet_ui_set_prism_tilt(int dx, int dy)
+{
+    if (dx > 12) dx = 12;
+    if (dx < -12) dx = -12;
+    if (dy > 12) dy = 12;
+    if (dy < -12) dy = -12;
+    if (dx == s_prism_tilt_x && dy == s_prism_tilt_y) {
+        return;
+    }
+    s_prism_tilt_x = dx;
+    s_prism_tilt_y = dy;
+    if (s_panel == PET_UI_PANEL_PRISM) {
+        prism_apply_positions();
+    }
+}
+
 static uint32_t notify_accent(uint8_t level)
 {
     switch (level) {
@@ -1857,24 +2553,52 @@ void pet_ui_show_notify(const pet_notify_t *n)
     }
 }
 
+void pet_ui_set_daily(const pet_daily_t *daily)
+{
+    if (!daily) {
+        s_daily_valid = false;
+        refresh_daily_view();
+        return;
+    }
+    s_daily_state = *daily;
+    s_daily_valid = true;
+    refresh_daily_view();
+}
+
+void pet_ui_set_daily_offline(bool offline)
+{
+    if (s_daily_offline == offline) {
+        return;
+    }
+    s_daily_offline = offline;
+    refresh_daily_view();
+}
+
 void pet_ui_set_pomo(const pet_pomo_t *pomo)
 {
     if (!pomo) {
         return;
     }
-    s_pomo_state = *pomo;
-    refresh_pomo_view();
+    pet_ui_set_daily_offline(pomo->offline);
 }
 
 void pet_ui_set_shade_open(bool open)
 {
-    shade_ensure();
-    lv_anim_delete(shade, NULL);
-    s_shade_px = open ? SHADE_H : 0;
-    shade_apply();
-    if (!open) {
-        lv_obj_add_flag(scrim, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
+    if (open) {
+        if (s_panel == PET_UI_PANEL_PRISM) {
+            prism_destroy();
+        }
+        shade_ensure();
+        lv_anim_delete(shade, NULL);
+        s_shade_px = SHADE_H;
+        shade_apply();
+    } else {
+        shade_destroy();
+        if (s_panel == PET_UI_PANEL_PRISM) {
+            prism_ensure();
+            refresh_prism_view();
+            prism_set_anim(true);
+        }
     }
 }
 
@@ -2034,4 +2758,780 @@ const char *pet_ui_skin_at(int idx)
 const char *pet_ui_current_pet(void)
 {
     return s_current_pet;
+}
+
+/* =========================================================================
+ * 离线重力玩具模式（Plan A）：
+ * 断开桥接 / 拔线后锁定全屏，仅保留顶部时间与玻璃盒内受重力驱动的 Q 版小人。
+ * 按需创建/销毁，未启用时零 LVGL 内存占用；小人仅由轻量图元构成，无需大帧缓冲。
+ * ========================================================================= */
+
+#define TOY_BOX_X 28
+#define TOY_BOX_Y 74
+#define TOY_BOX_W 424
+#define TOY_BOX_H 378
+#define TOY_BOX_RADIUS 38
+#define TOY_BOX_PAD 10
+
+#define TOY_PET_W 120
+#define TOY_PET_H 120
+#define TOY_BODY_BASE_W 88
+#define TOY_BODY_BASE_H 82
+
+#define TOY_GRAV_SCALE 2.4f     /* mg -> px/s^2 缩放 */
+#define TOY_DAMPING_BASE 0.94f  /* 每 33ms 空气/接触阻尼 */
+#define TOY_RESTITUTION 0.44f   /* 撞墙弹性系数 */
+#define TOY_BONK_SPEED 240.0f   /* 触发撞墙表情的速度阈值 px/s */
+
+typedef enum {
+    TOY_ACT_IDLE = 0,
+    TOY_ACT_SLIDE,
+    TOY_ACT_WALL,
+    TOY_ACT_UPSIDE,
+    TOY_ACT_BONK,
+    TOY_ACT_DIZZY,
+} toy_act_t;
+
+static pet_meta_t s_pet_meta;
+static bool s_has_explicit_meta;
+
+static lv_obj_t *toy_layer;
+static lv_obj_t *toy_time_lbl;
+static lv_obj_t *toy_box;
+static lv_obj_t *toy_shadow;
+static lv_obj_t *toy_pet;
+static lv_obj_t *toy_ear_l;
+static lv_obj_t *toy_ear_r;
+static lv_obj_t *toy_foot_l;
+static lv_obj_t *toy_foot_r;
+static lv_obj_t *toy_body;
+static lv_obj_t *toy_belly;
+static lv_obj_t *toy_cheek_l;
+static lv_obj_t *toy_cheek_r;
+static lv_obj_t *toy_eye_l;
+static lv_obj_t *toy_eye_r;
+static lv_obj_t *toy_shine_l;
+static lv_obj_t *toy_shine_r;
+static lv_obj_t *toy_mouth;
+static lv_obj_t *toy_emote;
+
+/* 物理状态（坐标相对盒子中心，px；速度 px/s） */
+static float s_toy_px;
+static float s_toy_py;
+static float s_toy_vx;
+static float s_toy_vy;
+static float s_toy_squash_x; /* -1..+1：负=压扁宽，正=压窄高 */
+static uint32_t s_toy_bonk_ms;
+static uint32_t s_toy_dizzy_ms;
+static uint32_t s_toy_clock_ms;
+static uint32_t s_toy_rng = 0x13579BDFu;
+static toy_act_t s_toy_act = TOY_ACT_IDLE;
+static bool s_toy_blinking;
+
+static uint32_t toy_rand(void)
+{
+    uint32_t x = s_toy_rng;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s_toy_rng = x;
+    return x;
+}
+
+static uint32_t toy_shade_color(uint32_t rgb, int pct)
+{
+    int r = (int)((rgb >> 16) & 0xFF) * pct / 100;
+    int g = (int)((rgb >> 8) & 0xFF) * pct / 100;
+    int b = (int)(rgb & 0xFF) * pct / 100;
+    if (r > 255) r = 255;
+    if (g > 255) g = 255;
+    if (b > 255) b = 255;
+    if (r < 0) r = 0;
+    if (g < 0) g = 0;
+    if (b < 0) b = 0;
+    return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+}
+
+/* 当主机尚未推送 pet.meta 时，按当前皮肤名生成一组和谐的默认配色与耳型 */
+static void toy_fill_default_meta(pet_meta_t *out, const char *pet_name)
+{
+    static const struct {
+        const char *name;
+        uint32_t body;
+        uint32_t accent;
+        uint32_t eye;
+        uint32_t rim;
+        uint8_t ear;
+        uint8_t shape;
+    } kPresets[] = {
+        { "bamboo", 0x5CE08B, 0xD8FDE4, 0x12261B, 0x5CE08B, PET_EAR_LEAF,   PET_SHAPE_ROUND },
+        { "cat",    0xFFBD6E, 0xFFF2DF, 0x2A1B12, 0xFFBD6E, PET_EAR_POINTY, PET_SHAPE_ROUND },
+        { "fox",    0xFF8450, 0xFFF0E5, 0x26140D, 0xFF8450, PET_EAR_POINTY, PET_SHAPE_SQUIRCLE },
+        { "bunny",  0xF4B6D2, 0xFFF0F6, 0x2E1A24, 0xF4B6D2, PET_EAR_LONG,   PET_SHAPE_CAPSULE },
+        { "claude", 0xE59A72, 0xFBE5D8, 0x241610, 0xE59A72, PET_EAR_ROUND,  PET_SHAPE_SQUIRCLE },
+        { "gpt",    0x6CD3B5, 0xE4FAF4, 0x0F2620, 0x6CD3B5, PET_EAR_ROUND,  PET_SHAPE_ROUND },
+        { "gemini", 0x7BA7FF, 0xE6EEFF, 0x101C36, 0x7BA7FF, PET_EAR_LEAF,   PET_SHAPE_CAPSULE },
+        { "qoder",  0x84E1D6, 0xE7FBF8, 0x112724, 0x84E1D6, PET_EAR_POINTY, PET_SHAPE_SQUIRCLE },
+    };
+
+    memset(out, 0, sizeof(*out));
+    snprintf(out->pet, sizeof(out->pet), "%s", pet_name ? pet_name : "");
+
+    if (pet_name && pet_name[0]) {
+        for (size_t i = 0; i < sizeof(kPresets) / sizeof(kPresets[0]); i++) {
+            if (strcmp(pet_name, kPresets[i].name) == 0) {
+                out->body = kPresets[i].body;
+                out->accent = kPresets[i].accent;
+                out->eye = kPresets[i].eye;
+                out->rim = kPresets[i].rim;
+                out->ear_style = kPresets[i].ear;
+                out->body_shape = kPresets[i].shape;
+                return;
+            }
+        }
+    }
+
+    /* 未知皮肤名：稳定好看的默认薄荷青圆耳小人 */
+    out->body = 0x76D9FF;
+    out->accent = 0xE8F8FF;
+    out->eye = 0x12222C;
+    out->rim = 0x76D9FF;
+    out->ear_style = PET_EAR_ROUND;
+    out->body_shape = PET_SHAPE_ROUND;
+}
+
+static void toy_ensure_meta(void)
+{
+    if (!s_has_explicit_meta && s_pet_meta.body == 0) {
+        toy_fill_default_meta(&s_pet_meta, s_current_pet);
+    }
+}
+
+static void toy_update_time_label(void)
+{
+    if (!toy_time_lbl) {
+        return;
+    }
+    if (s_clock_hhmm[0]) {
+        lv_label_set_text(toy_time_lbl, s_clock_hhmm);
+    } else {
+        lv_label_set_text(toy_time_lbl, "--:--");
+    }
+}
+
+static lv_obj_t *toy_make_rect(lv_obj_t *parent, int w, int h, int radius,
+                               uint32_t color, lv_opa_t opa)
+{
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_style_radius(obj, radius, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(obj, opa, LV_PART_MAIN);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    return obj;
+}
+
+static void toy_apply_meta_style(void)
+{
+    if (!toy_layer) {
+        return;
+    }
+    toy_ensure_meta();
+
+    lv_color_t body_col = lv_color_hex(s_pet_meta.body);
+    lv_color_t accent_col = lv_color_hex(s_pet_meta.accent);
+    lv_color_t eye_col = lv_color_hex(s_pet_meta.eye);
+    lv_color_t rim_col = lv_color_hex(s_pet_meta.rim ? s_pet_meta.rim : s_pet_meta.body);
+    lv_color_t border_col = lv_color_hex(toy_shade_color(s_pet_meta.body, 118));
+
+    lv_obj_set_style_border_color(toy_box, rim_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_body, body_col, LV_PART_MAIN);
+    lv_obj_set_style_border_color(toy_body, border_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_belly, accent_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_foot_l, lv_color_hex(toy_shade_color(s_pet_meta.body, 72)), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_foot_r, lv_color_hex(toy_shade_color(s_pet_meta.body, 72)), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_eye_l, eye_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_eye_r, eye_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_mouth, eye_col, LV_PART_MAIN);
+
+    /* 耳朵 / 头饰形态 */
+    uint8_t ear = s_pet_meta.ear_style;
+    lv_color_t ear_col = (ear == PET_EAR_LEAF)
+                             ? lv_color_hex(toy_shade_color(s_pet_meta.body, 82))
+                             : body_col;
+    lv_obj_set_style_bg_color(toy_ear_l, ear_col, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_ear_r, ear_col, LV_PART_MAIN);
+    lv_obj_set_style_border_color(toy_ear_l, accent_col, LV_PART_MAIN);
+    lv_obj_set_style_border_color(toy_ear_r, accent_col, LV_PART_MAIN);
+
+    if (ear == PET_EAR_POINTY) {
+        lv_obj_set_size(toy_ear_l, 24, 30);
+        lv_obj_set_size(toy_ear_r, 24, 30);
+        lv_obj_set_style_radius(toy_ear_l, 8, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_ear_r, 8, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
+        lv_obj_set_pos(toy_ear_l, 18, 6);
+        lv_obj_set_pos(toy_ear_r, 78, 6);
+    } else if (ear == PET_EAR_LONG) {
+        lv_obj_set_size(toy_ear_l, 22, 46);
+        lv_obj_set_size(toy_ear_r, 22, 46);
+        lv_obj_set_style_radius(toy_ear_l, 11, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_ear_r, 11, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
+        lv_obj_set_pos(toy_ear_l, 26, 0);
+        lv_obj_set_pos(toy_ear_r, 72, 0);
+    } else if (ear == PET_EAR_LEAF) {
+        lv_obj_set_size(toy_ear_l, 18, 30);
+        lv_obj_set_size(toy_ear_r, 15, 24);
+        lv_obj_set_style_radius(toy_ear_l, 9, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_ear_r, 8, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_l, 0, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_r, 0, LV_PART_MAIN);
+        lv_obj_set_pos(toy_ear_l, 42, 0);
+        lv_obj_set_pos(toy_ear_r, 64, 5);
+    } else {
+        /* PET_EAR_ROUND */
+        lv_obj_set_size(toy_ear_l, 28, 28);
+        lv_obj_set_size(toy_ear_r, 28, 28);
+        lv_obj_set_style_radius(toy_ear_l, 14, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_ear_r, 14, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_l, 3, LV_PART_MAIN);
+        lv_obj_set_style_border_width(toy_ear_r, 3, LV_PART_MAIN);
+        lv_obj_set_pos(toy_ear_l, 14, 10);
+        lv_obj_set_pos(toy_ear_r, 78, 10);
+    }
+
+    /* 体型 */
+    int bw = TOY_BODY_BASE_W;
+    int bh = TOY_BODY_BASE_H;
+    int br = 41;
+    if (s_pet_meta.body_shape == PET_SHAPE_SQUIRCLE) {
+        bw = 88;
+        bh = 80;
+        br = 26;
+    } else if (s_pet_meta.body_shape == PET_SHAPE_CAPSULE) {
+        bw = 74;
+        bh = 90;
+        br = 37;
+    }
+    lv_obj_set_size(toy_body, bw, bh);
+    lv_obj_set_style_radius(toy_body, br, LV_PART_MAIN);
+    lv_obj_set_pos(toy_body, (TOY_PET_W - bw) / 2, 26);
+}
+
+static void toy_apply_expression(toy_act_t act, int eye_dx, int eye_dy)
+{
+    int base_lx = 36 + eye_dx;
+    int base_rx = 72 + eye_dx;
+    int base_y = 54 + eye_dy;
+
+    lv_obj_set_style_bg_opa(toy_mouth, LV_OPA_COVER, LV_PART_MAIN);
+
+    if (act == TOY_ACT_BONK || act == TOY_ACT_DIZZY) {
+        /* 撞墙/摇晕：扁眯眼 + 圆小嘴 + !/? 气泡（不用旋转，避免离屏层分配） */
+        lv_obj_set_size(toy_eye_l, 15, 5);
+        lv_obj_set_size(toy_eye_r, 15, 5);
+        lv_obj_set_style_radius(toy_eye_l, 3, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_eye_r, 3, LV_PART_MAIN);
+        lv_obj_set_pos(toy_eye_l, base_lx - 1, base_y + 5);
+        lv_obj_set_pos(toy_eye_r, base_rx - 1, base_y + 5);
+        lv_obj_set_hidden(toy_shine_l, true);
+        lv_obj_set_hidden(toy_shine_r, true);
+
+        lv_obj_set_size(toy_mouth, 12, 10);
+        lv_obj_set_style_radius(toy_mouth, 6, LV_PART_MAIN);
+        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 20);
+
+        lv_label_set_text(toy_emote, act == TOY_ACT_DIZZY ? "?" : "!");
+        lv_obj_set_hidden(toy_emote, false);
+        lv_obj_set_pos(toy_emote, 102, 4);
+        lv_obj_move_foreground(toy_emote);
+    } else if (act == TOY_ACT_UPSIDE) {
+        /* 倒置惊恐：圆睁大眼 + 大 O 嘴 + ! */
+        lv_obj_set_size(toy_eye_l, 13, 13);
+        lv_obj_set_size(toy_eye_r, 13, 13);
+        lv_obj_set_style_radius(toy_eye_l, 7, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_eye_r, 7, LV_PART_MAIN);
+        lv_obj_set_pos(toy_eye_l, base_lx - 1, base_y - 1);
+        lv_obj_set_pos(toy_eye_r, base_rx - 1, base_y - 1);
+        lv_obj_set_hidden(toy_shine_l, false);
+        lv_obj_set_hidden(toy_shine_r, false);
+        lv_obj_set_pos(toy_shine_l, 2, 2);
+        lv_obj_set_pos(toy_shine_r, 2, 2);
+
+        lv_obj_set_size(toy_mouth, 13, 13);
+        lv_obj_set_style_radius(toy_mouth, 7, LV_PART_MAIN);
+        lv_obj_set_pos(toy_mouth, 53 + eye_dx, base_y + 18);
+
+        lv_label_set_text(toy_emote, "!");
+        lv_obj_set_hidden(toy_emote, false);
+        lv_obj_set_pos(toy_emote, 96, 10);
+    } else if (s_toy_blinking && act == TOY_ACT_IDLE) {
+        /* 眨眼 */
+        lv_obj_set_size(toy_eye_l, 13, 3);
+        lv_obj_set_size(toy_eye_r, 13, 3);
+        lv_obj_set_style_radius(toy_eye_l, 2, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_eye_r, 2, LV_PART_MAIN);
+        lv_obj_set_pos(toy_eye_l, base_lx, base_y + 6);
+        lv_obj_set_pos(toy_eye_r, base_rx, base_y + 6);
+        lv_obj_set_hidden(toy_shine_l, true);
+        lv_obj_set_hidden(toy_shine_r, true);
+
+        lv_obj_set_size(toy_mouth, 12, 4);
+        lv_obj_set_style_radius(toy_mouth, 2, LV_PART_MAIN);
+        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 21);
+        lv_obj_set_hidden(toy_emote, true);
+    } else if (act == TOY_ACT_SLIDE || act == TOY_ACT_WALL) {
+        /* 滑行 / 贴墙：眼睛看向重力方向 + 小圆嘴 */
+        lv_obj_set_size(toy_eye_l, 12, 14);
+        lv_obj_set_size(toy_eye_r, 12, 14);
+        lv_obj_set_style_radius(toy_eye_l, 6, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_eye_r, 6, LV_PART_MAIN);
+        lv_obj_set_pos(toy_eye_l, base_lx, base_y);
+        lv_obj_set_pos(toy_eye_r, base_rx, base_y);
+        lv_obj_set_hidden(toy_shine_l, false);
+        lv_obj_set_hidden(toy_shine_r, false);
+        lv_obj_set_pos(toy_shine_l, 3, 2);
+        lv_obj_set_pos(toy_shine_r, 3, 2);
+
+        lv_obj_set_size(toy_mouth, act == TOY_ACT_WALL ? 10 : 8,
+                        act == TOY_ACT_WALL ? 9 : 7);
+        lv_obj_set_style_radius(toy_mouth, 5, LV_PART_MAIN);
+        lv_obj_set_pos(toy_mouth, 56 + eye_dx, base_y + 19);
+        lv_obj_set_hidden(toy_emote, true);
+    } else {
+        /* 正常待机 */
+        lv_obj_set_size(toy_eye_l, 11, 15);
+        lv_obj_set_size(toy_eye_r, 11, 15);
+        lv_obj_set_style_radius(toy_eye_l, 6, LV_PART_MAIN);
+        lv_obj_set_style_radius(toy_eye_r, 6, LV_PART_MAIN);
+        lv_obj_set_pos(toy_eye_l, base_lx, base_y);
+        lv_obj_set_pos(toy_eye_r, base_rx, base_y);
+        lv_obj_set_hidden(toy_shine_l, false);
+        lv_obj_set_hidden(toy_shine_r, false);
+        lv_obj_set_pos(toy_shine_l, 3, 3);
+        lv_obj_set_pos(toy_shine_r, 3, 3);
+
+        lv_obj_set_size(toy_mouth, 12, 4);
+        lv_obj_set_style_radius(toy_mouth, 2, LV_PART_MAIN);
+        lv_obj_set_pos(toy_mouth, 54 + eye_dx, base_y + 21);
+        lv_obj_set_hidden(toy_emote, true);
+    }
+}
+
+static void toy_noop_event_cb(lv_event_t *e)
+{
+    /* 吞掉全部触摸事件：玩具模式下不可切换、不可下拉菜单 */
+    (void)e;
+}
+
+static void toy_destroy(void)
+{
+    if (!toy_layer) {
+        return;
+    }
+    lv_obj_delete(toy_layer);
+    toy_layer = NULL;
+    toy_time_lbl = NULL;
+    toy_box = NULL;
+    toy_shadow = NULL;
+    toy_pet = NULL;
+    toy_ear_l = NULL;
+    toy_ear_r = NULL;
+    toy_foot_l = NULL;
+    toy_foot_r = NULL;
+    toy_body = NULL;
+    toy_belly = NULL;
+    toy_cheek_l = NULL;
+    toy_cheek_r = NULL;
+    toy_eye_l = NULL;
+    toy_eye_r = NULL;
+    toy_shine_l = NULL;
+    toy_shine_r = NULL;
+    toy_mouth = NULL;
+    toy_emote = NULL;
+}
+
+static void toy_ensure(void)
+{
+    if (toy_layer) {
+        return;
+    }
+    toy_ensure_meta();
+
+    /* 挂在 active screen 最顶层：盖住 root 与 pull_strip，吞掉全部触摸 */
+    toy_layer = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(toy_layer);
+    lv_obj_set_size(toy_layer, PET_UI_SCREEN_W, PET_UI_SCREEN_H);
+    lv_obj_set_pos(toy_layer, 0, 0);
+    lv_obj_set_style_bg_color(toy_layer, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(toy_layer, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_add_flag(toy_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(toy_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(toy_layer, toy_noop_event_cb, LV_EVENT_ALL, NULL);
+
+    /* 顶部时间（唯一保留的系统信息，用含冒号的 noto_24 居中干净显示） */
+    toy_time_lbl = lv_label_create(toy_layer);
+    lv_obj_set_style_text_font(toy_time_lbl, &noto_24, LV_PART_MAIN);
+    lv_obj_set_style_text_color(toy_time_lbl, lv_color_hex(COLOR_TEXT), LV_PART_MAIN);
+    lv_obj_set_style_text_align(toy_time_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_width(toy_time_lbl, 200);
+    lv_obj_set_pos(toy_time_lbl, (PET_UI_SCREEN_W - 200) / 2, 24);
+    toy_update_time_label();
+
+    /* 玻璃盒腔体 */
+    toy_box = lv_obj_create(toy_layer);
+    lv_obj_remove_style_all(toy_box);
+    lv_obj_set_pos(toy_box, TOY_BOX_X, TOY_BOX_Y);
+    lv_obj_set_size(toy_box, TOY_BOX_W, TOY_BOX_H);
+    lv_obj_set_style_radius(toy_box, TOY_BOX_RADIUS, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toy_box, lv_color_hex(0x0B0C10), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(toy_box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(toy_box, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_opa(toy_box, LV_OPA_60, LV_PART_MAIN);
+    lv_obj_set_style_border_color(toy_box, lv_color_hex(s_pet_meta.rim), LV_PART_MAIN);
+    lv_obj_clear_flag(toy_box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 盒子内部顶部细高光条，增强玻璃盒子质感 */
+    lv_obj_t *glint = toy_make_rect(toy_box, TOY_BOX_W - 110, 2, 1, 0xFFFFFF, LV_OPA_20);
+    lv_obj_set_pos(glint, 55, 8);
+
+    /* 小人脚下/靠墙柔和投影 */
+    toy_shadow = toy_make_rect(toy_box, 72, 16, 8, 0x000000, LV_OPA_50);
+    lv_obj_set_pos(toy_shadow, (TOY_BOX_W - 72) / 2, TOY_BOX_H - 28);
+
+    /* 小人容器（局部重绘只更新这个 120x120 区域附近） */
+    toy_pet = lv_obj_create(toy_box);
+    lv_obj_remove_style_all(toy_pet);
+    lv_obj_set_size(toy_pet, TOY_PET_W, TOY_PET_H);
+    lv_obj_clear_flag(toy_pet, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_transform_pivot_x(toy_pet, TOY_PET_W / 2, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(toy_pet, TOY_PET_H / 2, LV_PART_MAIN);
+
+    toy_ear_l = toy_make_rect(toy_pet, 28, 28, 14, s_pet_meta.body, LV_OPA_COVER);
+    toy_ear_r = toy_make_rect(toy_pet, 28, 28, 14, s_pet_meta.body, LV_OPA_COVER);
+    lv_obj_set_style_transform_pivot_x(toy_ear_l, 14, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(toy_ear_l, 22, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_x(toy_ear_r, 14, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(toy_ear_r, 22, LV_PART_MAIN);
+
+    toy_foot_l = toy_make_rect(toy_pet, 20, 14, 7, toy_shade_color(s_pet_meta.body, 72), LV_OPA_COVER);
+    toy_foot_r = toy_make_rect(toy_pet, 20, 14, 7, toy_shade_color(s_pet_meta.body, 72), LV_OPA_COVER);
+    lv_obj_set_pos(toy_foot_l, 32, 98);
+    lv_obj_set_pos(toy_foot_r, 68, 98);
+
+    toy_body = toy_make_rect(toy_pet, TOY_BODY_BASE_W, TOY_BODY_BASE_H, 41, s_pet_meta.body, LV_OPA_COVER);
+    lv_obj_set_style_border_width(toy_body, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_opa(toy_body, LV_OPA_40, LV_PART_MAIN);
+
+    toy_belly = toy_make_rect(toy_pet, 46, 30, 15, s_pet_meta.accent, LV_OPA_50);
+    lv_obj_set_pos(toy_belly, 37, 68);
+
+    toy_cheek_l = toy_make_rect(toy_pet, 12, 7, 4, 0xFF8FA3, LV_OPA_70);
+    toy_cheek_r = toy_make_rect(toy_pet, 12, 7, 4, 0xFF8FA3, LV_OPA_70);
+    lv_obj_set_pos(toy_cheek_l, 26, 70);
+    lv_obj_set_pos(toy_cheek_r, 82, 70);
+
+    toy_eye_l = toy_make_rect(toy_pet, 11, 15, 6, s_pet_meta.eye, LV_OPA_COVER);
+    toy_eye_r = toy_make_rect(toy_pet, 11, 15, 6, s_pet_meta.eye, LV_OPA_COVER);
+    lv_obj_set_style_transform_pivot_x(toy_eye_l, 7, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(toy_eye_l, 3, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_x(toy_eye_r, 7, LV_PART_MAIN);
+    lv_obj_set_style_transform_pivot_y(toy_eye_r, 3, LV_PART_MAIN);
+
+    toy_shine_l = toy_make_rect(toy_eye_l, 4, 4, 2, 0xFFFFFF, LV_OPA_90);
+    toy_shine_r = toy_make_rect(toy_eye_r, 4, 4, 2, 0xFFFFFF, LV_OPA_90);
+
+    toy_mouth = toy_make_rect(toy_pet, 12, 4, 2, s_pet_meta.eye, LV_OPA_COVER);
+
+    toy_emote = lv_label_create(toy_pet);
+    lv_obj_set_style_text_font(toy_emote, &noto_24, LV_PART_MAIN);
+    lv_obj_set_style_text_color(toy_emote, lv_color_hex(COLOR_WAITING), LV_PART_MAIN);
+    lv_label_set_text(toy_emote, "!");
+    lv_obj_set_hidden(toy_emote, true);
+
+    toy_apply_meta_style();
+
+    /* 初始落在盒子底部中央 */
+    s_toy_px = 0.0f;
+    s_toy_py = (float)(TOY_BOX_H - TOY_PET_H) * 0.5f - (float)TOY_BOX_PAD;
+    s_toy_vx = 0.0f;
+    s_toy_vy = 0.0f;
+    s_toy_squash_x = 0.0f;
+    s_toy_bonk_ms = 0;
+    s_toy_dizzy_ms = 0;
+    s_toy_act = TOY_ACT_IDLE;
+    lv_obj_set_pos(toy_pet,
+                   (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_PET_W / 2.0f),
+                   (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_PET_H / 2.0f));
+    toy_apply_expression(TOY_ACT_IDLE, 0, 0);
+
+    /* 若当前正在息屏，保证息屏遮罩仍在最前 */
+    if (off_layer && !lv_obj_has_flag(off_layer, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_move_foreground(off_layer);
+    }
+}
+
+void pet_ui_set_pet_meta(const pet_meta_t *meta)
+{
+    if (!meta) {
+        return;
+    }
+    s_pet_meta = *meta;
+    if (s_pet_meta.ear_style > PET_EAR_LEAF) {
+        s_pet_meta.ear_style = PET_EAR_ROUND;
+    }
+    if (s_pet_meta.body_shape > PET_SHAPE_CAPSULE) {
+        s_pet_meta.body_shape = PET_SHAPE_ROUND;
+    }
+    if (s_pet_meta.rim == 0) {
+        s_pet_meta.rim = s_pet_meta.body;
+    }
+    s_has_explicit_meta = (s_pet_meta.body != 0);
+    if (toy_layer) {
+        toy_apply_meta_style();
+    }
+}
+
+const pet_meta_t *pet_ui_pet_meta(void)
+{
+    toy_ensure_meta();
+    return &s_pet_meta;
+}
+
+void pet_ui_set_toy_mode(bool on)
+{
+    if (on == s_toy_mode) {
+        return;
+    }
+    s_toy_mode = on;
+    if (on) {
+        /* 强制收起下拉菜单与弹窗，确保进入纯净锁定状态 */
+        if (shade) {
+            s_shade_px = 0;
+            shade_apply();
+        }
+        pet_ui_dismiss_notify();
+        toy_ensure();
+    } else {
+        toy_destroy();
+        lv_obj_invalidate(lv_screen_active());
+    }
+}
+
+bool pet_ui_toy_mode(void)
+{
+    return s_toy_mode;
+}
+
+void pet_ui_toy_step(int16_t ax_mg, int16_t ay_mg, bool shake, uint32_t dt_ms)
+{
+    if (!s_toy_mode || !toy_layer) {
+        return;
+    }
+    if (dt_ms == 0) {
+        dt_ms = 1;
+    }
+    if (dt_ms > 100) {
+        dt_ms = 100;
+    }
+    float dt = (float)dt_ms * 0.001f;
+    s_toy_clock_ms += dt_ms;
+
+    if (shake) {
+        /* 猛烈摇晃：随机弹出并进入晕眩状态 */
+        float rx = (float)((int)(toy_rand() % 640) - 320);
+        float ry = -320.0f - (float)(toy_rand() % 220);
+        s_toy_vx += rx;
+        s_toy_vy += ry;
+        s_toy_dizzy_ms = 1600;
+        s_toy_squash_x = -0.35f;
+    }
+
+    if (s_toy_bonk_ms > dt_ms) {
+        s_toy_bonk_ms -= dt_ms;
+    } else {
+        s_toy_bonk_ms = 0;
+    }
+    if (s_toy_dizzy_ms > dt_ms) {
+        s_toy_dizzy_ms -= dt_ms;
+    } else {
+        s_toy_dizzy_ms = 0;
+    }
+
+    /* 积分重力加速度与阻尼 */
+    s_toy_vx += (float)ax_mg * TOY_GRAV_SCALE * dt;
+    s_toy_vy += (float)ay_mg * TOY_GRAV_SCALE * dt;
+
+    float damp = TOY_DAMPING_BASE;
+    s_toy_vx *= damp;
+    s_toy_vy *= damp;
+
+    /* 限速防穿透 */
+    if (s_toy_vx > 900.0f) s_toy_vx = 900.0f;
+    if (s_toy_vx < -900.0f) s_toy_vx = -900.0f;
+    if (s_toy_vy > 900.0f) s_toy_vy = 900.0f;
+    if (s_toy_vy < -900.0f) s_toy_vy = -900.0f;
+
+    s_toy_px += s_toy_vx * dt;
+    s_toy_py += s_toy_vy * dt;
+
+    /* 盒子内部边界碰撞 */
+    float max_x = (float)(TOY_BOX_W - TOY_PET_W) * 0.5f - (float)TOY_BOX_PAD;
+    float max_y = (float)(TOY_BOX_H - TOY_PET_H) * 0.5f - (float)TOY_BOX_PAD;
+    bool hit_wall = false;
+    bool on_floor = false;
+    bool on_ceil = false;
+
+    if (s_toy_px < -max_x) {
+        s_toy_px = -max_x;
+        if (s_toy_vx < -TOY_BONK_SPEED) {
+            s_toy_bonk_ms = 420;
+            s_toy_squash_x = 0.40f;
+        }
+        s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
+        hit_wall = true;
+    } else if (s_toy_px > max_x) {
+        s_toy_px = max_x;
+        if (s_toy_vx > TOY_BONK_SPEED) {
+            s_toy_bonk_ms = 420;
+            s_toy_squash_x = 0.40f;
+        }
+        s_toy_vx = -s_toy_vx * TOY_RESTITUTION;
+        hit_wall = true;
+    }
+
+    if (s_toy_py < -max_y) {
+        s_toy_py = -max_y;
+        if (s_toy_vy < -TOY_BONK_SPEED) {
+            s_toy_bonk_ms = 420;
+            s_toy_squash_x = -0.40f;
+        }
+        s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+        on_ceil = true;
+    } else if (s_toy_py > max_y) {
+        s_toy_py = max_y;
+        if (s_toy_vy > TOY_BONK_SPEED) {
+            s_toy_bonk_ms = 420;
+            s_toy_squash_x = -0.40f;
+        }
+        s_toy_vy = -s_toy_vy * TOY_RESTITUTION;
+        on_floor = true;
+    }
+
+    /* 挤压弹性恢复 */
+    s_toy_squash_x *= 0.80f;
+    if (s_toy_squash_x < 0.02f && s_toy_squash_x > -0.02f) {
+        s_toy_squash_x = 0.0f;
+    }
+
+    /* 判定情绪动作状态 */
+    toy_act_t next_act = TOY_ACT_IDLE;
+    float abs_ax = ax_mg < 0 ? (float)(-ax_mg) : (float)ax_mg;
+    float speed = (s_toy_vx < 0 ? -s_toy_vx : s_toy_vx) +
+                  (s_toy_vy < 0 ? -s_toy_vy : s_toy_vy);
+
+    if (s_toy_dizzy_ms > 0) {
+        next_act = TOY_ACT_DIZZY;
+    } else if (s_toy_bonk_ms > 0) {
+        next_act = TOY_ACT_BONK;
+    } else if (ay_mg < -520 || on_ceil) {
+        next_act = TOY_ACT_UPSIDE;
+    } else if (hit_wall && abs_ax > 320.0f) {
+        next_act = TOY_ACT_WALL;
+    } else if (speed > 85.0f || abs_ax > 380.0f) {
+        next_act = TOY_ACT_SLIDE;
+    } else {
+        next_act = TOY_ACT_IDLE;
+    }
+
+    /* 每 3.8 秒自然眨眼一次 */
+    uint32_t blink_phase = s_toy_clock_ms % 3800;
+    s_toy_blinking = (blink_phase > 3620);
+
+    /* 不对整个 toy_pet 容器做 transform_rotation：LVGL v9 旋转大容器需要
+       额外离屏层缓冲，在 15KB 余量下会直接跳过绘制。改用位置前倾与倒置翻转，
+       零额外内存且边缘更锐利。 */
+    bool upside = (ay_mg < -520);
+    int lean_x = ax_mg * 10 / 1000;
+    if (lean_x > 10) lean_x = 10;
+    if (lean_x < -10) lean_x = -10;
+
+    /* 待机轻盈呼吸起伏 */
+    int bob_y = 0;
+    if (next_act == TOY_ACT_IDLE && on_floor) {
+        uint32_t bp = (s_toy_clock_ms / 180) % 8;
+        bob_y = (bp == 1 || bp == 2 || bp == 5) ? -2 : ((bp == 3 || bp == 4) ? -3 : 0);
+    }
+
+    /* 应用挤压变形到身体 */
+    int base_bw = (s_pet_meta.body_shape == PET_SHAPE_CAPSULE) ? 74 : TOY_BODY_BASE_W;
+    int base_bh = (s_pet_meta.body_shape == PET_SHAPE_CAPSULE)
+                      ? 90
+                      : ((s_pet_meta.body_shape == PET_SHAPE_SQUIRCLE) ? 80 : TOY_BODY_BASE_H);
+    int bw = base_bw - (int)(s_toy_squash_x * 20.0f);
+    int bh = base_bh + (int)(s_toy_squash_x * 18.0f);
+    lv_obj_set_size(toy_body, bw, bh);
+    lv_obj_set_pos(toy_body, (TOY_PET_W - bw) / 2, 26 + (base_bh - bh) / 2);
+
+    /* 耳朵与小脚：正常朝上站立，倒置时上下翻转呈现“四脚朝天慌张”姿态 */
+    int ear_lx = 14, ear_rx = 78, ear_y = 10;
+    if (s_pet_meta.ear_style == PET_EAR_POINTY) {
+        ear_lx = 18; ear_rx = 76; ear_y = 6;
+    } else if (s_pet_meta.ear_style == PET_EAR_LONG) {
+        ear_lx = 24; ear_rx = 74; ear_y = 0;
+    } else if (s_pet_meta.ear_style == PET_EAR_LEAF) {
+        ear_lx = 42; ear_rx = 64; ear_y = 0;
+    }
+    int ear_h = (s_pet_meta.ear_style == PET_EAR_LONG) ? 46
+              : ((s_pet_meta.ear_style == PET_EAR_LEAF) ? 32 : 28);
+    int foot_wiggle = (next_act == TOY_ACT_SLIDE || next_act == TOY_ACT_UPSIDE)
+                          ? (((s_toy_clock_ms / 120) & 1) ? 4 : -4)
+                          : 0;
+    if (upside) {
+        lv_obj_set_pos(toy_ear_l, ear_lx - lean_x / 2, TOY_PET_H - ear_y - ear_h);
+        lv_obj_set_pos(toy_ear_r, ear_rx - lean_x / 2, TOY_PET_H - ear_y - ear_h + (s_pet_meta.ear_style == PET_EAR_LEAF ? 4 : 0));
+        lv_obj_set_pos(toy_foot_l, 32 + lean_x / 2, 14 + foot_wiggle);
+        lv_obj_set_pos(toy_foot_r, 68 + lean_x / 2, 14 - foot_wiggle);
+        lv_obj_set_pos(toy_belly, 37 - lean_x / 2, 30);
+        lv_obj_set_pos(toy_cheek_l, 26 - lean_x / 2, 46);
+        lv_obj_set_pos(toy_cheek_r, 82 - lean_x / 2, 46);
+    } else {
+        lv_obj_set_pos(toy_ear_l, ear_lx + lean_x / 2, ear_y);
+        lv_obj_set_pos(toy_ear_r, ear_rx + lean_x / 2, ear_y + (s_pet_meta.ear_style == PET_EAR_LEAF ? 4 : 0));
+        lv_obj_set_pos(toy_foot_l, 32 - lean_x / 2, 98 + foot_wiggle);
+        lv_obj_set_pos(toy_foot_r, 68 - lean_x / 2, 98 - foot_wiggle);
+        lv_obj_set_pos(toy_belly, 37 + lean_x / 2, 68);
+        lv_obj_set_pos(toy_cheek_l, 26 + lean_x / 2, 70);
+        lv_obj_set_pos(toy_cheek_r, 82 + lean_x / 2, 70);
+    }
+
+    /* 更新小人位置 */
+    int px = (int)(TOY_BOX_W / 2.0f + s_toy_px - TOY_PET_W / 2.0f);
+    int py = (int)(TOY_BOX_H / 2.0f + s_toy_py - TOY_PET_H / 2.0f) + bob_y;
+    lv_obj_set_pos(toy_pet, px, py);
+
+    /* 更新柔和阴影（跟随 x 位置贴近底部或顶部） */
+    int sh_x = px + (TOY_PET_W - 72) / 2;
+    int sh_y = (on_ceil || upside) ? 14 : (TOY_BOX_H - 26);
+    lv_obj_set_pos(toy_shadow, sh_x, sh_y);
+
+    /* 眼神看向重力方向（叠加前倾偏移） */
+    int eye_dx = ax_mg * 5 / 1000 + lean_x / 3;
+    int eye_dy = ay_mg * 3 / 1000 + (upside ? 14 : 0);
+    if (eye_dx > 8) eye_dx = 8;
+    if (eye_dx < -8) eye_dx = -8;
+    if (upside) {
+        if (eye_dy > 18) eye_dy = 18;
+        if (eye_dy < 8) eye_dy = 8;
+    } else {
+        if (eye_dy > 4) eye_dy = 4;
+        if (eye_dy < -4) eye_dy = -4;
+    }
+
+    s_toy_act = next_act;
+    toy_apply_expression(next_act, eye_dx, eye_dy);
 }

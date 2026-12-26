@@ -34,8 +34,9 @@ public:
     void Set_Rotate(uint8_t Rotate);
     /* 直接写 MADCTL(0x36)，用于逐个试探面板支持的方向组合 */
     void Set_Madctl(uint8_t madctl);
-    /* 四向旋转：rot 0=插口朝下 1=插口朝右 2=插口朝上 3=插口朝左，触摸同步换算 */
-    void Set_Rotation(int rot);
+    /* 四向旋转：rot 0=插口朝下 1=插口朝右 2=插口朝上 3=插口朝左，触摸同步换算；
+       mirror 0=无镜像 1=水平镜像 2=垂直翻转 3=双向翻转（分光棱镜硬件 MADCTL 零开销翻转） */
+    void Set_Rotation(int rot, uint8_t mirror = 0);
 
     spi_host_device_t Get_SpiHost() { return spihost_; }
     esp_lcd_panel_handle_t Get_PanelHandle() { return panel_handle; }

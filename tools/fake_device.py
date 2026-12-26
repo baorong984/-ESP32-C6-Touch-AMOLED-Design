@@ -29,7 +29,7 @@ LABEL_MAX = 39  # PET_UI_LABEL_MAX - 1
 LINE_MAX = 4096  # 与固件 PET_LINE_MAX 一致
 CHUNK_TIMEOUT_S = 2.0
 
-FIXED_TEXTS = ["异常", "进行中", "待操作", "已结束", "未连接"]
+FIXED_TEXTS = ["异常", "进行中", "待操作", "未连接"]
 ACTIONS = ("idle", "running", "waiting", "failed")
 SVC_MAX = 9  # 设备 3×3 九宫格
 
@@ -213,6 +213,7 @@ class FakeDevice:
             "state": self._handle_state,
             "sys": self._handle_sys,
             "svc": self._handle_svc,
+            "daily": lambda r: self.events.append({"type": "daily", "raw": r}),
             "atlas.begin": self._handle_atlas_begin,
             "atlas.chunk": self._handle_atlas_chunk,
             "atlas.commit": self._handle_atlas_commit,

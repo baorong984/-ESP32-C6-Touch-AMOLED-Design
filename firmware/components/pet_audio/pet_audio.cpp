@@ -1,6 +1,6 @@
 #include "pet_audio.h"
+#include "pet_sfx_data.h"
 
-#include <math.h>
 #include <string.h>
 
 #include "driver/i2s_std.h"
@@ -88,46 +88,17 @@ static bool es8311_init_regs(void)
     return true;
 }
 
-typedef struct {
-    uint16_t freq_hz; /* 0 表示静音间隔 */
-    uint16_t dur_ms;
-} tone_note_t;
-
-static void play_tone(uint16_t freq_hz, uint16_t dur_ms)
+static void write_silence_ms(uint16_t dur_ms)
 {
     int16_t buf[AUDIO_CHUNK_FRM * 2];
     uint32_t total = (uint32_t)AUDIO_SAMPLE_HZ * dur_ms / 1000;
     uint32_t done = 0;
-    float phase = 0.0f;
-    float step = (freq_hz > 0) ? (2.0f * 3.14159265f * (float)freq_hz / (float)AUDIO_SAMPLE_HZ) : 0.0f;
-    uint32_t fade = AUDIO_SAMPLE_HZ * 8 / 1000; /* 8ms 淡入淡出防爆音 */
-    if (fade * 2 > total) {
-        fade = total / 2;
-    }
 
+    memset(buf, 0, sizeof(buf));
     while (done < total) {
         uint32_t n = total - done;
         if (n > AUDIO_CHUNK_FRM) {
             n = AUDIO_CHUNK_FRM;
-        }
-        for (uint32_t i = 0; i < n; i++) {
-            int16_t s = 0;
-            if (freq_hz > 0) {
-                uint32_t idx = done + i;
-                float env = 1.0f;
-                if (fade > 0 && idx < fade) {
-                    env = (float)idx / (float)fade;
-                } else if (fade > 0 && idx > total - fade) {
-                    env = (float)(total - idx) / (float)fade;
-                }
-                s = (int16_t)(sinf(phase) * 14000.0f * env);
-                phase += step;
-                if (phase >= 6.2831853f) {
-                    phase -= 6.2831853f;
-                }
-            }
-            buf[i * 2] = s;
-            buf[i * 2 + 1] = s;
         }
         size_t written = 0;
         i2s_channel_write(s_tx, buf, n * 4, &written, pdMS_TO_TICKS(100));
@@ -135,19 +106,34 @@ static void play_tone(uint16_t freq_hz, uint16_t dur_ms)
     }
 }
 
-static void play_sequence(const tone_note_t *notes, size_t count)
+static void play_pcm_clip(const int16_t *pcm, size_t samples)
 {
-    if (!s_tx || !s_ready) {
+    int16_t buf[AUDIO_CHUNK_FRM * 2];
+    size_t pos = 0;
+
+    if (!s_tx || !s_ready || !pcm || samples == 0) {
         return;
     }
     i2s_channel_enable(s_tx);
     es8311_apply_volume(s_vol);
     es8311_hw_mute(false);
-    for (size_t i = 0; i < count; i++) {
-        play_tone(notes[i].freq_hz, notes[i].dur_ms);
+    while (pos < samples) {
+        size_t n = samples - pos;
+        if (n > AUDIO_CHUNK_FRM) {
+            n = AUDIO_CHUNK_FRM;
+        }
+        for (size_t i = 0; i < n; i++) {
+            /* 留少量余量防止小喇叭破音 */
+            int16_t s = (int16_t)((int32_t)pcm[pos + i] * 28 / 32);
+            buf[i * 2] = s;
+            buf[i * 2 + 1] = s;
+        }
+        size_t written = 0;
+        i2s_channel_write(s_tx, buf, n * 4, &written, pdMS_TO_TICKS(100));
+        pos += n;
     }
     /* 尾段静音 24ms 再关 DAC 静音，彻底消除收尾咔哒声 */
-    play_tone(0, 24);
+    write_silence_ms(24);
     es8311_hw_mute(true);
     i2s_channel_disable(s_tx);
 }
@@ -155,13 +141,6 @@ static void play_sequence(const tone_note_t *notes, size_t count)
 static void audio_task(void *arg)
 {
     (void)arg;
-    static const tone_note_t kTap[] = {{1047, 35}};
-    static const tone_note_t kWaiting[] = {{659, 85}, {0, 35}, {880, 120}};
-    static const tone_note_t kFailed[] = {{392, 110}, {0, 40}, {294, 160}};
-    static const tone_note_t kDone[] = {{784, 70}, {0, 25}, {1047, 100}};
-    static const tone_note_t kPomoEnd[] = {
-        {880, 90}, {0, 45}, {880, 90}, {0, 45}, {1175, 180}
-    };
 
     for (;;) {
         uint32_t val = 0;
@@ -171,19 +150,19 @@ static void audio_task(void *arg)
         }
         switch ((pet_sound_t)val) {
         case PET_SOUND_TAP:
-            play_sequence(kTap, sizeof(kTap) / sizeof(kTap[0]));
+            play_pcm_clip(pet_sfx_tap_pcm, pet_sfx_tap_len);
             break;
         case PET_SOUND_WAITING:
-            play_sequence(kWaiting, sizeof(kWaiting) / sizeof(kWaiting[0]));
+            play_pcm_clip(pet_sfx_waiting_pcm, pet_sfx_waiting_len);
             break;
         case PET_SOUND_FAILED:
-            play_sequence(kFailed, sizeof(kFailed) / sizeof(kFailed[0]));
+            play_pcm_clip(pet_sfx_failed_pcm, pet_sfx_failed_len);
             break;
         case PET_SOUND_DONE:
-            play_sequence(kDone, sizeof(kDone) / sizeof(kDone[0]));
+            play_pcm_clip(pet_sfx_done_pcm, pet_sfx_done_len);
             break;
         case PET_SOUND_POMO_END:
-            play_sequence(kPomoEnd, sizeof(kPomoEnd) / sizeof(kPomoEnd[0]));
+            play_pcm_clip(pet_sfx_notify_pcm, pet_sfx_notify_len);
             break;
         default:
             break;

@@ -341,6 +341,10 @@ SVC = {"v": PROTO, "type": "svc", "up": 2, "total": 3,
                  {"tag": "DB", "state": 0, "ms": 0},
                  {"tag": "WB", "state": 2, "ms": 0}]}
 
+DAILY = {"v": PROTO, "type": "daily", "done": 18,
+         "tokens_in": 142300, "tokens_out": 38400,
+         "active_min": 135, "cost_cents": 42}
+
 SYS_INTERVAL = 3.0
 SVC_INTERVAL = 10.0
 

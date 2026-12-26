@@ -64,14 +64,17 @@ static volatile bool s_tap_pending;
 static pet_sys_t s_sys;
 static pet_svc_t s_svc;
 static pet_model_t s_model;
+static pet_daily_t s_daily;
 static pet_notify_t s_notify;
 static bool s_sys_dirty;
 static bool s_svc_dirty;
 static bool s_model_dirty;
+static bool s_daily_dirty;
 static bool s_notify_dirty;
 static bool s_sys_shown;
 static bool s_svc_shown;
 static bool s_model_shown;
+static bool s_daily_shown;
 
 /* 用户配置（开机从 NVS 恢复，变更时落盘） */
 static pet_cfg_t s_cfg;
@@ -161,6 +164,74 @@ static void on_state(const pet_status_t *st)
     }
 }
 
+/* 离线重力玩具模式：拔线且无连接时快速进入，防抖 2s */
+#define TOY_UNPLUG_DELAY_MS 2000
+#define TOY_STEP_MS 33
+
+static bool s_toy_mode;
+static bool s_toy_shake_pending;
+static TickType_t s_unplug_since;
+static TickType_t s_toy_last_step;
+static pet_meta_t s_meta_pending;
+static bool s_meta_dirty;
+
+/* 把 QMI8658 原始加速度按当前旋转与镜像映射到屏幕坐标（向右=+X，向下=+Y） */
+static void map_accel_to_screen(int16_t rx, int16_t ry, int rot, uint8_t mirror,
+                                int16_t *ox, int16_t *oy)
+{
+    int16_t x = rx;
+    int16_t y = ry;
+
+    switch (rot & 3) {
+    case ROT_RIGHT:
+        x = ry;
+        y = (int16_t)(-rx);
+        break;
+    case ROT_UP:
+        x = (int16_t)(-rx);
+        y = (int16_t)(-ry);
+        break;
+    case ROT_LEFT:
+        x = (int16_t)(-ry);
+        y = rx;
+        break;
+    default:
+        break;
+    }
+    if (mirror & 1) {
+        x = (int16_t)(-x);
+    }
+    if (mirror & 2) {
+        y = (int16_t)(-y);
+    }
+    *ox = x;
+    *oy = y;
+}
+
+static void on_pet_meta(const pet_meta_t *meta)
+{
+    s_meta_pending = *meta;
+    s_meta_dirty = true;
+}
+
+static void set_toy_mode(bool on)
+{
+    if (on == s_toy_mode) {
+        return;
+    }
+    s_toy_mode = on;
+    s_auto_offline_panel = on;
+    s_toy_last_step = xTaskGetTickCount();
+    s_toy_shake_pending = false;
+    s_btn_act = -1;
+    s_tap_pending = false;
+    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+        pet_ui_set_toy_mode(on);
+        Lvgl_unlock();
+    }
+    ESP_LOGI(TAG, "toy mode %s", on ? "ON (locked)" : "OFF (unlocked)");
+}
+
 /* 监控面板数据不算用户活动：数值跳动不该阻止空闲降亮与熄屏 */
 static void on_sys(const pet_sys_t *sys)
 {
@@ -178,6 +249,12 @@ static void on_model(const pet_model_t *model)
 {
     s_model = *model;
     s_model_dirty = true;
+}
+
+static void on_daily(const pet_daily_t *daily)
+{
+    s_daily = *daily;
+    s_daily_dirty = true;
 }
 
 static bool s_screen_off_req;
@@ -370,7 +447,7 @@ static void guard_set_layout(int idx)
 
 static void apply_rotation(int rot)
 {
-    user_display->Set_Rotation(rot);
+    user_display->Set_Rotation(rot, s_cfg.prism_mirror);
     s_rot = rot;
 }
 
@@ -568,6 +645,31 @@ static void do_menu_act(int act)
         pet_ui_set_pomo(&s_pomo);
         play_sound_if_allowed(PET_SOUND_TAP);
         break;
+    case PET_UI_ACT_PRISM: {
+        static int s_prev_panel;
+        if (pet_ui_panel() == PET_UI_PANEL_PRISM) {
+            pet_ui_set_panel(s_prev_panel < PET_UI_PANEL_PRISM ? s_prev_panel : 0);
+            pet_ui_toast("棱镜关");
+        } else {
+            s_prev_panel = pet_ui_panel();
+            pet_ui_set_panel(PET_UI_PANEL_PRISM);
+            pet_ui_toast("棱镜开");
+        }
+        break;
+    }
+    case PET_UI_ACT_MIRROR: {
+        static const char *const kMirNames[4] = {"无", "水平", "垂直", "双向"};
+        s_cfg.prism_mirror = (uint8_t)((s_cfg.prism_mirror + 1) & 3);
+        apply_rotation(s_rot);
+        save_cfg_now();
+        pet_ui_set_prism_state(pet_ui_panel() == PET_UI_PANEL_PRISM,
+                               s_cfg.prism_mirror);
+        vTaskDelay(pdMS_TO_TICKS(ROT_SETTLE_MS));
+        pet_ui_redraw_all();
+        snprintf(buf, sizeof(buf), "镜像 %s", kMirNames[s_cfg.prism_mirror]);
+        pet_ui_toast(buf);
+        break;
+    }
     default:
         break;
     }
@@ -684,7 +786,7 @@ extern "C" void app_main(void)
                                    BSP_LCD_TOUCH_INT, BSP_LCD_TOUCH_RST,
                                    BSP_LCD_SPI_NUM);
     user_display->DisplayPort_TouchInit();
-    if (s_rot != ROT_DOWN) {
+    if (s_rot != ROT_DOWN || s_cfg.prism_mirror != 0) {
         apply_rotation(s_rot);
     }
     Lvgl_PortInit(*user_display);
@@ -707,6 +809,8 @@ extern "C" void app_main(void)
         pet_ui_set_sound_state(s_cfg.mute, s_cfg.vol);
         pet_ui_set_imu_state(s_cfg.imu_gestures);
         pet_ui_set_cycle_state(s_cfg.cycle);
+        pet_ui_set_prism_state(s_cfg.panel == PET_UI_PANEL_PRISM,
+                               s_cfg.prism_mirror);
         pet_ui_set_pomo(&s_pomo);
         if (s_cfg.panel > 0 && s_cfg.panel < PET_UI_PANEL_COUNT) {
             pet_ui_set_panel(s_cfg.panel);
@@ -735,6 +839,10 @@ extern "C" void app_main(void)
     if (Lvgl_lock(-1) == ESP_OK) {
         const pet_atlas_manifest_t *m = pet_atlas_manifest();
         pet_ui_set_current_pet(m ? m->pet : "");
+        pet_meta_t saved_meta;
+        if (pet_cfg_load_meta(&saved_meta, sizeof(saved_meta))) {
+            pet_ui_set_pet_meta(&saved_meta);
+        }
         Lvgl_unlock();
     }
 
@@ -746,10 +854,12 @@ extern "C" void app_main(void)
     pet_link_set_sys_cb(on_sys);
     pet_link_set_svc_cb(on_svc);
     pet_link_set_model_cb(on_model);
+    pet_link_set_daily_cb(on_daily);
     pet_link_set_skin_fail_cb(on_skin_fail);
     pet_link_set_notify_cb(on_notify);
     pet_link_set_typing_cb(on_typing);
     pet_link_set_screen_cb(on_screen);
+    pet_link_set_meta_cb(on_pet_meta);
     pet_link_send_panel(pet_ui_panel());
     ESP_LOGI(TAG, "link up, animation %s",
              pet_anim_ready() ? "ready" : "waiting for atlas");
@@ -780,18 +890,17 @@ extern "C" void app_main(void)
     TickType_t last_batt = xTaskGetTickCount() - pdMS_TO_TICKS(30000);
     TickType_t last_vbus = 0;
     TickType_t last_imu = 0;
-    TickType_t last_pomo = xTaskGetTickCount();
     s_cycle_at = xTaskGetTickCount();
     TickType_t crit_batt_since = 0;
 
     while (1) {
         pet_link_poll(POLL_TIMEOUT_MS);
 
-        /* BOOT 键动作 */
+        /* BOOT 键动作（玩具模式下禁用一切切换功能） */
         int btn_act = s_btn_act;
         if (btn_act >= 0) {
             s_btn_act = -1;
-            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+            if (!s_toy_mode && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                 do_menu_act(btn_act);
                 Lvgl_unlock();
             }
@@ -811,7 +920,7 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 每 5s 检查 VBUS 拔插：切换电池节能策略与离线时钟状态 */
+        /* 每 5s 检查 VBUS 拔插：切换电池节能策略与离线重力玩具模式 */
         if (xTaskGetTickCount() - last_vbus >= pdMS_TO_TICKS(5000)) {
             last_vbus = xTaskGetTickCount();
             bool on_batt = !Axp2101_IsVbusIn();
@@ -820,18 +929,25 @@ extern "C" void app_main(void)
                 pet_guard_set_battery_mode(s_on_battery);
                 guard_set_brightness(PET_GUARD_BRIGHTNESS_ACTIVE);
                 s_pomo.offline = s_on_battery && !shown_connected;
-                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                if (s_on_battery) {
+                    s_unplug_since = xTaskGetTickCount();
+                } else {
+                    s_unplug_since = 0;
+                }
+                if (!s_toy_mode && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                     pet_ui_set_pomo(&s_pomo);
                     pet_ui_toast(s_on_battery ? "电池模式" : "USB供电");
                     Lvgl_unlock();
                 }
-                if (s_on_battery && !shown_connected && pet_ui_panel() != 3) {
-                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        pet_ui_set_panel(3);
-                        s_auto_offline_panel = true;
-                        Lvgl_unlock();
-                    }
-                }
+            }
+        }
+
+        /* 拔线且无连接超过 2s，自动切换进锁定的重力玩具模式 */
+        if (s_on_battery && !shown_connected && !s_toy_mode) {
+            if (s_unplug_since == 0) {
+                s_unplug_since = xTaskGetTickCount();
+            } else if (xTaskGetTickCount() - s_unplug_since >= pdMS_TO_TICKS(TOY_UNPLUG_DELAY_MS)) {
+                set_toy_mode(true);
             }
         }
 
@@ -840,16 +956,43 @@ extern "C" void app_main(void)
             last_imu = xTaskGetTickCount();
             bool sleeping = s_screen_off || (pet_guard_level() == PET_GUARD_OFF);
             qmi_gesture_t g = qmi8658_poll_gesture(sleeping);
-            if (g == QMI_GESTURE_SHAKE) {
-                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                    if (s_screen_off) {
-                        do_menu_act(PET_UI_ACT_WAKE);
+            /* 全息棱镜面板开启时，用六轴重力倾角驱动分层视差位移（低通平滑 ±12px） */
+            if (!sleeping && pet_ui_panel() == PET_UI_PANEL_PRISM &&
+                qmi8658_ready()) {
+                static int16_t s_fx, s_fy;
+                int16_t ax = 0, ay = 0, az = 0;
+                if (qmi8658_accel_mg(&ax, &ay, &az)) {
+                    /* 低通滤波防止抖动：重力分量 ±500mg 映射到 ±12px */
+                    s_fx = (int16_t)((s_fx * 3 + ax) / 4);
+                    s_fy = (int16_t)((s_fy * 3 + ay) / 4);
+                    int tx = (int)(s_fx * 12 / 500);
+                    int ty = (int)(s_fy * 12 / 500);
+                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                        pet_ui_set_prism_tilt(tx, ty);
+                        Lvgl_unlock();
                     }
-                    pet_anim_play_temp("jumping");
-                    pet_ui_toast("摇一摇");
-                    Lvgl_unlock();
                 }
-                play_sound_if_allowed(PET_SOUND_TAP);
+            }
+            if (g == QMI_GESTURE_SHAKE) {
+                if (s_toy_mode) {
+                    s_toy_shake_pending = true;
+                    pet_guard_activity();
+                    if (s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                        do_menu_act(PET_UI_ACT_WAKE);
+                        Lvgl_unlock();
+                    }
+                    play_sound_if_allowed(PET_SOUND_TAP);
+                } else {
+                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                        if (s_screen_off) {
+                            do_menu_act(PET_UI_ACT_WAKE);
+                        }
+                        pet_anim_play_temp("jumping");
+                        pet_ui_toast("摇一摇");
+                        Lvgl_unlock();
+                    }
+                    play_sound_if_allowed(PET_SOUND_TAP);
+                }
             } else if (s_cfg.imu_gestures && g == QMI_GESTURE_FLIP_DOWN) {
                 if (!s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                     s_flip_off = true;
@@ -914,38 +1057,7 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 番茄钟 1s 节拍 */
-        if (xTaskGetTickCount() - last_pomo >= pdMS_TO_TICKS(1000)) {
-            last_pomo += pdMS_TO_TICKS(1000);
-            if (s_pomo.pomo_running) {
-                if (s_pomo.remain_sec > 0) {
-                    s_pomo.remain_sec--;
-                }
-                if (s_pomo.remain_sec == 0) {
-                    bool was_break = s_pomo.pomo_break;
-                    if (!was_break) {
-                        s_pomo.rounds_done++;
-                    }
-                    pomo_reset_phase(!was_break);
-                    pet_guard_activity();
-                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        if (s_screen_off) {
-                            do_menu_act(PET_UI_ACT_WAKE);
-                        }
-                        pet_ui_set_pomo(&s_pomo);
-                        pet_ui_toast(was_break ? "休息结束！" : "专注完成！");
-                        Lvgl_unlock();
-                    }
-                    pet_anim_play_temp("jumping");
-                    play_sound_if_allowed(PET_SOUND_POMO_END);
-                } else if (pet_ui_panel() == 3) {
-                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        pet_ui_set_pomo(&s_pomo);
-                        Lvgl_unlock();
-                    }
-                }
-            }
-        }
+        /* 面板 3 今日统计：旧番茄钟已移除，改为接收主机推送的 daily 统计快照 */
 
         /* 图集上传期间暂停动画 */
         if (pet_atlas_uploading()) {
@@ -1026,26 +1138,41 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 一次性事件提醒气泡 */
-        if (s_notify_dirty) {
-            s_notify_dirty = false;
+        /* 主机推送的 PET 配色与外观特征 */
+        if (s_meta_dirty) {
+            s_meta_dirty = false;
+            pet_cfg_save_meta(&s_meta_pending, sizeof(s_meta_pending));
             if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                if (s_screen_off && !s_flip_off) {
-                    do_menu_act(PET_UI_ACT_WAKE);
-                }
-                pet_ui_show_notify(&s_notify);
+                pet_ui_set_pet_meta(&s_meta_pending);
                 Lvgl_unlock();
             }
-            if (s_notify.sound) {
-                pet_sound_t snd = PET_SOUND_TAP;
-                if (s_notify.level == PET_NOTIFY_ERROR) {
-                    snd = PET_SOUND_FAILED;
-                } else if (s_notify.level == PET_NOTIFY_WARN) {
-                    snd = PET_SOUND_WAITING;
-                } else if (s_notify.level == PET_NOTIFY_OK) {
-                    snd = PET_SOUND_DONE;
+            ESP_LOGI(TAG, "pet.meta saved: %s body=#%06lX ear=%u",
+                     s_meta_pending.pet, (unsigned long)s_meta_pending.body,
+                     s_meta_pending.ear_style);
+        }
+
+        /* 一次性事件提醒气泡（玩具模式下屏蔽） */
+        if (s_notify_dirty) {
+            s_notify_dirty = false;
+            if (!s_toy_mode) {
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    if (s_screen_off && !s_flip_off) {
+                        do_menu_act(PET_UI_ACT_WAKE);
+                    }
+                    pet_ui_show_notify(&s_notify);
+                    Lvgl_unlock();
                 }
-                play_sound_if_allowed(snd);
+                if (s_notify.sound) {
+                    pet_sound_t snd = PET_SOUND_TAP;
+                    if (s_notify.level == PET_NOTIFY_ERROR) {
+                        snd = PET_SOUND_FAILED;
+                    } else if (s_notify.level == PET_NOTIFY_WARN) {
+                        snd = PET_SOUND_WAITING;
+                    } else if (s_notify.level == PET_NOTIFY_OK) {
+                        snd = PET_SOUND_DONE;
+                    }
+                    play_sound_if_allowed(snd);
+                }
             }
         }
 
@@ -1066,12 +1193,12 @@ extern "C" void app_main(void)
             }
             if (!was_connected && shown_connected) {
                 s_pomo.offline = false;
+                s_unplug_since = 0;
+                if (s_toy_mode) {
+                    set_toy_mode(false);
+                }
                 if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                     pet_ui_set_pomo(&s_pomo);
-                    if (s_auto_offline_panel) {
-                        s_auto_offline_panel = false;
-                        pet_ui_set_panel(0);
-                    }
                     Lvgl_unlock();
                 }
             }
@@ -1081,17 +1208,12 @@ extern "C" void app_main(void)
             has_done_base = false;
             s_status.connected = false;
             ui_update();
-            if (s_on_battery) {
-                s_pomo.offline = true;
-                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                    pet_ui_set_pomo(&s_pomo);
-                    if (pet_ui_panel() != 3) {
-                        pet_ui_set_panel(3);
-                        s_auto_offline_panel = true;
-                    }
-                    Lvgl_unlock();
-                }
+            s_pomo.offline = s_on_battery;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_pomo(&s_pomo);
+                Lvgl_unlock();
             }
+            set_toy_mode(true);
         }
 
         if (s_sys_dirty) {
@@ -1139,6 +1261,21 @@ extern "C" void app_main(void)
             }
         }
 
+        if (s_daily_dirty) {
+            s_daily_dirty = false;
+            s_daily_shown = true;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_daily(&s_daily);
+                Lvgl_unlock();
+            }
+        } else if (s_daily_shown && pet_link_ms_since_daily() > SVC_STALE_MS) {
+            s_daily_shown = false;
+            if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                pet_ui_set_daily(NULL);
+                Lvgl_unlock();
+            }
+        }
+
         /* 桌面循环：每分钟在面板 0..2 之间轮换；息屏或离线强制时钟面板时暂停 */
         if (s_cfg.cycle && !s_screen_off && !s_auto_offline_panel &&
             pet_guard_level() != PET_GUARD_OFF &&
@@ -1155,6 +1292,33 @@ extern "C" void app_main(void)
         }
 
         ui_update_time();
+
+        /* 玩具模式主循环：30fps 局部步进重力小人，跳过桌宠帧/打字/点击 */
+        if (s_toy_mode) {
+            TickType_t now = xTaskGetTickCount();
+            if (!s_screen_off && pet_guard_level() != PET_GUARD_OFF &&
+                qmi8658_ready() &&
+                now - s_toy_last_step >= pdMS_TO_TICKS(TOY_STEP_MS)) {
+                uint32_t dt_ms = (uint32_t)((now - s_toy_last_step) * portTICK_PERIOD_MS);
+                s_toy_last_step = now;
+                int16_t rx = 0, ry = 0, rz = 0;
+                if (qmi8658_accel_mg(&rx, &ry, &rz)) {
+                    int16_t sx = 0, sy = 0;
+                    map_accel_to_screen(rx, ry, s_rot, s_cfg.prism_mirror, &sx, &sy);
+                    bool shake = s_toy_shake_pending;
+                    s_toy_shake_pending = false;
+                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                        pet_ui_toy_step(sx, sy, shake, dt_ms);
+                        Lvgl_unlock();
+                    }
+                }
+            }
+            s_tap_pending = false;
+            (void)take_keys(NULL);
+            pet_guard_tick(esp_timer_get_time() / 1000, false);
+            esp_task_wdt_reset();
+            continue;
+        }
 
         pet_action_t action = pet_link_action();
         bool typing_now = (s_typing_cps > 0) &&

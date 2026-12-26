@@ -45,15 +45,18 @@ static pet_link_state_cb_t s_on_state;
 static pet_link_sys_cb_t s_on_sys;
 static pet_link_svc_cb_t s_on_svc;
 static pet_link_model_cb_t s_on_model;
+static pet_link_daily_cb_t s_on_daily;
 static pet_link_skin_fail_cb_t s_on_skin_fail;
 static pet_link_notify_cb_t s_on_notify;
 static pet_link_typing_cb_t s_on_typing;
 static pet_link_screen_cb_t s_on_screen;
+static pet_link_meta_cb_t s_on_meta;
 static pet_action_t s_action = PET_ACTION_IDLE;
 static int64_t s_last_state_us;
 static int64_t s_last_sys_us = NEVER_US;
 static int64_t s_last_svc_us = NEVER_US;
 static int64_t s_last_model_us = NEVER_US;
+static int64_t s_last_daily_us = NEVER_US;
 static int64_t s_atlas_last_us;
 static uint32_t s_state_seq;
 static uint32_t s_atlas_seq;
@@ -555,6 +558,27 @@ static void handle_model(const cJSON *root)
     }
 }
 
+static void handle_daily(const cJSON *root)
+{
+    pet_daily_t d = {0};
+    const cJSON *cost = cJSON_GetObjectItemCaseSensitive(root, "cost_cents");
+
+    d.done = json_u16(root, "done");
+    d.tokens_in = json_u32(root, "tokens_in");
+    d.tokens_out = json_u32(root, "tokens_out");
+    d.active_min = json_u16(root, "active_min");
+    if (cJSON_IsNumber(cost) && cost->valuedouble >= 0) {
+        d.cost_cents = (int32_t)cost->valuedouble;
+    } else {
+        d.cost_cents = -1;
+    }
+
+    s_last_daily_us = esp_timer_get_time();
+    if (s_on_daily) {
+        s_on_daily(&d);
+    }
+}
+
 static void handle_atlas_begin(const cJSON *root)
 {
     pet_atlas_manifest_t m = {0};
@@ -881,6 +905,73 @@ static void handle_screen(const cJSON *root)
     }
 }
 
+static bool parse_rgb_field(const cJSON *item, uint32_t *out)
+{
+    if (!item) {
+        return false;
+    }
+    if (cJSON_IsNumber(item)) {
+        double v = item->valuedouble;
+        if (v < 0 || v > 0xFFFFFF) {
+            return false;
+        }
+        *out = (uint32_t)v;
+        return true;
+    }
+    if (cJSON_IsString(item) && item->valuestring) {
+        const char *s = item->valuestring;
+        if (s[0] == '#') {
+            s++;
+        }
+        char *end = NULL;
+        unsigned long v = strtoul(s, &end, 16);
+        if (end != s && *end == '\0' && v <= 0xFFFFFFul) {
+            *out = (uint32_t)v;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void handle_pet_meta(const cJSON *root)
+{
+    pet_meta_t meta;
+    memset(&meta, 0, sizeof(meta));
+
+    const cJSON *pet = cJSON_GetObjectItemCaseSensitive(root, "pet");
+    if (cJSON_IsString(pet) && pet->valuestring) {
+        snprintf(meta.pet, sizeof(meta.pet), "%s", pet->valuestring);
+    }
+
+    if (!parse_rgb_field(cJSON_GetObjectItemCaseSensitive(root, "body"), &meta.body)) {
+        send_err("badfield");
+        return;
+    }
+    if (!parse_rgb_field(cJSON_GetObjectItemCaseSensitive(root, "accent"), &meta.accent)) {
+        meta.accent = 0xFFFFFF;
+    }
+    if (!parse_rgb_field(cJSON_GetObjectItemCaseSensitive(root, "eye"), &meta.eye)) {
+        meta.eye = 0x18181B;
+    }
+    if (!parse_rgb_field(cJSON_GetObjectItemCaseSensitive(root, "rim"), &meta.rim)) {
+        meta.rim = meta.body;
+    }
+
+    const cJSON *ear = cJSON_GetObjectItemCaseSensitive(root, "ear");
+    if (cJSON_IsNumber(ear) && ear->valuedouble >= 0 && ear->valuedouble <= 3) {
+        meta.ear_style = (uint8_t)ear->valuedouble;
+    }
+    const cJSON *shape = cJSON_GetObjectItemCaseSensitive(root, "shape");
+    if (cJSON_IsNumber(shape) && shape->valuedouble >= 0 && shape->valuedouble <= 2) {
+        meta.body_shape = (uint8_t)shape->valuedouble;
+    }
+
+    if (s_on_meta) {
+        s_on_meta(&meta);
+    }
+    pet_link_send("{\"v\":1,\"type\":\"ack\",\"ok\":true}");
+}
+
 static void handle_line(void)
 {
     cJSON *root;
@@ -921,6 +1012,8 @@ static void handle_line(void)
         handle_svc(root);
     } else if (type_str && strcmp(type_str, "model") == 0) {
         handle_model(root);
+    } else if (type_str && strcmp(type_str, "daily") == 0) {
+        handle_daily(root);
     } else if (type_str && strcmp(type_str, "atlas.begin") == 0) {
         handle_atlas_begin(root);
     } else if (type_str && strcmp(type_str, "atlas.chunk") == 0) {
@@ -943,6 +1036,8 @@ static void handle_line(void)
         handle_typing(root);
     } else if (type_str && strcmp(type_str, "screen") == 0) {
         handle_screen(root);
+    } else if (type_str && strcmp(type_str, "pet.meta") == 0) {
+        handle_pet_meta(root);
     } else if (type_str && strcmp(type_str, "ping") == 0) {
         pet_link_send("{\"v\":1,\"type\":\"pong\"}");
     } else if (type_str && strcmp(type_str, "hello") == 0) {
@@ -1032,6 +1127,11 @@ void pet_link_set_model_cb(pet_link_model_cb_t cb)
     s_on_model = cb;
 }
 
+void pet_link_set_daily_cb(pet_link_daily_cb_t cb)
+{
+    s_on_daily = cb;
+}
+
 void pet_link_set_skin_fail_cb(pet_link_skin_fail_cb_t cb)
 {
     s_on_skin_fail = cb;
@@ -1050,6 +1150,11 @@ void pet_link_set_typing_cb(pet_link_typing_cb_t cb)
 void pet_link_set_screen_cb(pet_link_screen_cb_t cb)
 {
     s_on_screen = cb;
+}
+
+void pet_link_set_meta_cb(pet_link_meta_cb_t cb)
+{
+    s_on_meta = cb;
 }
 
 void pet_link_poll(uint32_t timeout_ms)
@@ -1105,6 +1210,11 @@ int64_t pet_link_ms_since_svc(void)
 int64_t pet_link_ms_since_model(void)
 {
     return (esp_timer_get_time() - s_last_model_us) / 1000;
+}
+
+int64_t pet_link_ms_since_daily(void)
+{
+    return (esp_timer_get_time() - s_last_daily_us) / 1000;
 }
 
 uint32_t pet_link_state_seq(void)

@@ -29,8 +29,9 @@ typedef struct {
 
 #define PET_UI_LABEL_MAX 40
 
-/* 面板数：0 宠物与会话、1 桥接机资源、2 服务状态、3 时钟与番茄钟 */
-#define PET_UI_PANEL_COUNT 4
+/* 面板数：0 宠物与会话、1 桥接机资源、2 服务状态、3 时钟与番茄钟、4 全息棱镜 */
+#define PET_UI_PANEL_COUNT 5
+#define PET_UI_PANEL_PRISM 4
 
 /* 服务格子：3×3 九宫格，最多 9 个 */
 #define PET_UI_SVC_MAX 9
@@ -114,14 +115,23 @@ typedef struct {
     bool sound;
 } pet_notify_t;
 
-/* 面板 3：时钟与番茄钟状态快照 */
+/* 面板 3：今日 Agent 统计（替代旧番茄钟） */
+typedef struct {
+    uint16_t done;       /* 今日已完成任务/会话数 */
+    uint32_t tokens_in;  /* 今日输入 Token */
+    uint32_t tokens_out; /* 今日输出 Token */
+    uint16_t active_min; /* 今日累计活跃分钟 */
+    int32_t cost_cents;  /* 今日估算费用（美分）；<0 表示未知 */
+} pet_daily_t;
+
+/* 面板 3 兼容占位（旧番茄钟已下线） */
 typedef struct {
     bool pomo_running;
-    bool pomo_break;       /* false=专注 true=休息 */
-    uint16_t remain_sec;   /* 当前倒计时剩余秒数 */
-    uint16_t total_sec;    /* 当前阶段总秒数 */
-    uint16_t rounds_done;  /* 已完成番茄轮数 */
-    bool offline;          /* true=离线/电池独立模式 */
+    bool pomo_break;
+    uint16_t remain_sec;
+    uint16_t total_sec;
+    uint16_t rounds_done;
+    bool offline;
 } pet_pomo_t;
 
 #ifdef __cplusplus
@@ -183,6 +193,8 @@ enum {
     PET_UI_ACT_POMO_TOGGLE, /* 面板 3：开始/暂停番茄钟 */
     PET_UI_ACT_POMO_RESET,  /* 面板 3：重置番茄钟 */
     PET_UI_ACT_POMO_MODE,   /* 面板 3：切换专注/休息 */
+    PET_UI_ACT_PRISM,       /* 切换全息棱镜面板 */
+    PET_UI_ACT_MIRROR,      /* 循环硬件镜像模式：无/水平/垂直/双向 */
 };
 
 /* 磁贴点击回调（LVGL 任务上下文），act 取上面 PET_UI_ACT_* */
@@ -207,11 +219,21 @@ void pet_ui_set_sound_state(bool muted, uint8_t vol);
 void pet_ui_set_imu_state(bool on);
 void pet_ui_set_cycle_state(bool on);
 
+/* 全息棱镜状态：高亮下拉菜单棱镜按钮、更新镜像轴标签与底部角标 */
+void pet_ui_set_prism_state(bool active, uint8_t mirror);
+
+/* 全息棱镜视差偏移（由 QMI8658 倾角驱动，范围建议 -12..+12 px） */
+void pet_ui_set_prism_tilt(int dx, int dy);
+
 /* 事件提醒气泡（按需创建、点击或超时自动销毁，零常驻 LVGL 内存） */
 void pet_ui_show_notify(const pet_notify_t *n);
 void pet_ui_dismiss_notify(void);
 
-/* 面板 3：时钟与番茄钟数据更新 */
+/* 面板 3：今日统计快照；传 NULL 表示无数据或已过期，界面显示占位 "--" */
+void pet_ui_set_daily(const pet_daily_t *daily);
+void pet_ui_set_daily_offline(bool offline);
+
+/* 面板 3 旧接口（兼容保留，仅同步离线标志） */
 void pet_ui_set_pomo(const pet_pomo_t *pomo);
 
 /* 直接展开/收起下拉九宫格面板（供预览器或快捷入口使用） */
@@ -233,10 +255,47 @@ void pet_ui_set_screen_off(bool on);
 /* 顶栏电池图标+百分比：pct 0..100，0xFF 表示无电池数据显示 "--" */
 void pet_ui_set_battery(uint8_t pct, bool charging);
 
+/* 皮肤基础配色与外观特征（由主机 pet.meta 下发，用于离线重力玩具小人） */
+#define PET_META_NAME_MAX 24
+
+typedef enum {
+    PET_EAR_ROUND = 0,  /* 圆耳（熊/仓鼠） */
+    PET_EAR_POINTY = 1, /* 尖耳（猫/狐） */
+    PET_EAR_LONG = 2,   /* 长耳（兔） */
+    PET_EAR_LEAF = 3,   /* 竹叶/小角（竹宝/龙） */
+} pet_ear_style_t;
+
+typedef enum {
+    PET_SHAPE_ROUND = 0,   /* 圆润球形 */
+    PET_SHAPE_SQUIRCLE = 1,/* 圆角方形 */
+    PET_SHAPE_CAPSULE = 2, /* 胶囊小人 */
+} pet_body_shape_t;
+
+typedef struct {
+    char pet[PET_META_NAME_MAX]; /* 对应皮肤 ID */
+    uint32_t body;               /* 主色 RGB888 */
+    uint32_t accent;             /* 辅色/耳朵/腮红/肚皮 RGB888 */
+    uint32_t eye;                /* 眼睛与表情色 RGB888 */
+    uint32_t rim;                /* 玻璃盒边框微光色 RGB888 */
+    uint8_t ear_style;           /* pet_ear_style_t */
+    uint8_t body_shape;          /* pet_body_shape_t */
+} pet_meta_t;
+
 /* 皮肤表（换肤轮换用），idx ∈ [0, pet_ui_skin_count()) */
 int pet_ui_skin_count(void);
 const char *pet_ui_skin_at(int idx);
 const char *pet_ui_current_pet(void);
+
+/* 更新离线重力玩具模式使用的 PET 配色与外观特征 */
+void pet_ui_set_pet_meta(const pet_meta_t *meta);
+const pet_meta_t *pet_ui_pet_meta(void);
+
+/* 离线重力玩具模式：锁定全屏，仅保留顶部时间与盒子内受重力驱动的小人 */
+void pet_ui_set_toy_mode(bool on);
+bool pet_ui_toy_mode(void);
+
+/* 驱动重力玩具物理步进（ax_mg/ay_mg 为已按屏幕朝向对齐的加速度，单位 mg） */
+void pet_ui_toy_step(int16_t ax_mg, int16_t ay_mg, bool shake, uint32_t dt_ms);
 
 #ifdef __cplusplus
 }
