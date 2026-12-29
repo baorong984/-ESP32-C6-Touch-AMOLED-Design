@@ -149,6 +149,26 @@ static lv_obj_t *daily_bar_in;
 static lv_obj_t *daily_bar_out;
 static lv_obj_t *daily_time_val;
 static lv_obj_t *daily_cost_val;
+static lv_obj_t *daily_track;
+static lv_obj_t *daily_card[5];
+static lv_obj_t *daily_title[4];
+
+/* 棱镜安全区：当前设为 100% 全屏（480×480，边距 0px），保留参数方便后续微调 */
+#define PRISM_SAFE_NUM 100
+#define PRISM_SAFE_DEN 100
+#define PRISM_SAFE_PAD 0
+
+static bool s_prism_on;
+
+static inline int ps(int v)
+{
+    return s_prism_on ? (v * PRISM_SAFE_NUM) / PRISM_SAFE_DEN : v;
+}
+
+static inline int px(int v)
+{
+    return s_prism_on ? PRISM_SAFE_PAD + (v * PRISM_SAFE_NUM) / PRISM_SAFE_DEN : v;
+}
 static char s_clock_hhmm[8];
 static pet_daily_t s_daily_state;
 static bool s_daily_valid;
@@ -159,9 +179,9 @@ static bool s_daily_offline;
 #define PRISM_CY 236
 #define PRISM_STAR_COUNT 4
 #define PRISM_SPEC_COUNT 5
-#define PRISM_PET_W 128
-#define PRISM_PET_H 139
-#define PRISM_PET_SCALE 171 /* 171/256 = 0.668x: 192x208 -> 128x139 */
+#define PRISM_PET_W 168
+#define PRISM_PET_H 182
+#define PRISM_PET_SCALE 224 /* 224/256 = 0.875x: 192x208 -> 168x182 */
 #define COLOR_PRISM_CYAN 0x00F0FF
 #define COLOR_PRISM_MAG  0xFF2D78
 #define COLOR_PRISM_MINT 0x00FFAA
@@ -341,7 +361,6 @@ static bool s_muted;
 static uint8_t s_sound_vol = 70;
 static bool s_imu_on = true;
 static bool s_cycle_on;
-static bool s_prism_on;
 static int32_t s_press_y;
 static bool s_press_tracking;
 
@@ -883,8 +902,8 @@ static void place_card_text(int i)
     int y = L->cards_vertical ? i * (L->card_h + L->card_gap) : 0;
     int shift = (L->card_h - 75) / 2;
 
-    place_baseline(col_title[i], y + GRID_TITLE_BASELINE + shift);
-    place_baseline(col_value[i], y + GRID_VALUE_BASELINE + shift);
+    place_baseline(col_title[i], ps(y + GRID_TITLE_BASELINE + shift));
+    place_baseline(col_value[i], ps(y + GRID_VALUE_BASELINE + shift));
 }
 
 /* 把当前布局的几何套到所有对象上：底板、桌宠显示区与点击层、四张卡片及其文字 */
@@ -892,31 +911,31 @@ static void apply_layout(void)
 {
     const pet_ui_layout_t *L = &kLayouts[s_layout];
 
-    lv_obj_set_pos(stage, L->stage_x, L->stage_y);
-    lv_obj_set_size(stage, L->stage_w, L->stage_h);
+    lv_obj_set_pos(stage, px(L->stage_x), px(L->stage_y));
+    lv_obj_set_size(stage, ps(L->stage_w), ps(L->stage_h));
 
-    lv_obj_set_pos(pet_box, L->pet_x, L->pet_y);
-    lv_obj_set_size(pet_box, L->pet_w, L->pet_h);
-    lv_image_set_scale(pet_img, L->pet_scale);
-    lv_obj_set_size(pet_tap, L->pet_w, L->pet_h);
+    lv_obj_set_pos(pet_box, px(L->pet_x), px(L->pet_y));
+    lv_obj_set_size(pet_box, ps(L->pet_w), ps(L->pet_h));
+    lv_image_set_scale(pet_img, ps(L->pet_scale));
+    lv_obj_set_size(pet_tap, ps(L->pet_w), ps(L->pet_h));
 
-    lv_obj_set_pos(grid_box, L->grid_x, L->grid_y);
-    lv_obj_set_size(grid_box, L->grid_w, L->grid_h);
+    lv_obj_set_pos(grid_box, px(L->grid_x), px(L->grid_y));
+    lv_obj_set_size(grid_box, ps(L->grid_w), ps(L->grid_h));
 
     for (int i = 0; i < COL_COUNT; i++) {
         int x = L->cards_vertical ? 0 : i * (L->card_w + L->card_gap);
         int y = L->cards_vertical ? i * (L->card_h + L->card_gap) : 0;
 
-        lv_obj_set_pos(card[i], x, y);
-        lv_obj_set_size(card[i], L->card_w, L->card_h);
-        lv_obj_set_x(col_title[i], x + CARD_PAD);
-        lv_obj_set_width(col_title[i], L->card_w - CARD_PAD * 2);
-        lv_obj_set_x(col_value[i], x + CARD_PAD);
-        lv_obj_set_width(col_value[i], L->card_w - CARD_PAD * 2);
+        lv_obj_set_pos(card[i], ps(x), ps(y));
+        lv_obj_set_size(card[i], ps(L->card_w), ps(L->card_h));
+        lv_obj_set_x(col_title[i], ps(x + CARD_PAD));
+        lv_obj_set_width(col_title[i], ps(L->card_w - CARD_PAD * 2));
+        lv_obj_set_x(col_value[i], ps(x + CARD_PAD));
+        lv_obj_set_width(col_value[i], ps(L->card_w - CARD_PAD * 2));
         place_card_text(i);
     }
 
-    s_card_content_w = L->card_w - CARD_PAD * 2;
+    s_card_content_w = ps(L->card_w - CARD_PAD * 2);
     /* 布局整体换位置：旧位置的像素必须整屏重绘，否则会留下残影 */
     lv_obj_invalidate(lv_screen_active());
 }
@@ -1153,7 +1172,7 @@ static void refresh_daily_view(void)
     snprintf(buf, sizeof(buf), "OUT %d%%", out_pct);
     lv_label_set_text(daily_out_lbl, buf);
 
-    const int bar_total_w = 432;
+    const int bar_total_w = ps(432);
     const int bar_gap = 4;
     int in_w = total > 0 ? (bar_total_w * in_pct / 100) : 0;
     int out_w = total > 0 ? (bar_total_w - in_w) : 0;
@@ -1207,11 +1226,13 @@ static void build_panel_pomo(lv_obj_t *parent)
 
     /* 上排左卡：今日完成数（主亮点） */
     c = make_plain(parent, 8, 98, 226, 138);
+    daily_card[0] = c;
     lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
 
     t = make_label(c, 16, 14, 194, COLOR_SECONDARY);
+    daily_title[0] = t;
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
     lv_label_set_text(t, "完成");
@@ -1222,17 +1243,20 @@ static void build_panel_pomo(lv_obj_t *parent)
     lv_label_set_text(daily_done_val, "--");
 
     t = make_label(c, 16, 106, 194, COLOR_MUTED);
+    daily_title[1] = t;
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
     lv_label_set_text(t, "今日已完成");
 
     /* 上排右卡：今日 Token 总量 */
     c = make_plain(parent, 246, 98, 226, 138);
+    daily_card[1] = c;
     lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
 
     t = make_label(c, 16, 14, 194, COLOR_SECONDARY);
+    daily_title[2] = t;
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
     lv_label_set_text(t, "Token");
@@ -1249,6 +1273,7 @@ static void build_panel_pomo(lv_obj_t *parent)
 
     /* 中排通栏：输入 / 输出 Token 比例条 */
     c = make_plain(parent, 8, 248, 464, 82);
+    daily_card[2] = c;
     lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
@@ -1264,6 +1289,7 @@ static void build_panel_pomo(lv_obj_t *parent)
     lv_label_set_text(daily_out_lbl, "OUT --");
 
     track = make_plain(c, 16, 46, 432, 16);
+    daily_track = track;
     lv_obj_set_style_radius(track, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_bg_color(track, lv_color_hex(COLOR_TRACK), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, LV_PART_MAIN);
@@ -1280,11 +1306,13 @@ static void build_panel_pomo(lv_obj_t *parent)
 
     /* 下排左卡：活跃时长 */
     c = make_plain(parent, 8, 342, 226, 122);
+    daily_card[3] = c;
     lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
 
     t = make_label(c, 16, 18, 194, COLOR_SECONDARY);
+    daily_title[3] = t;
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN);
     lv_obj_set_style_text_font(t, &noto_ui_16, LV_PART_MAIN);
     lv_label_set_text(t, "活跃时长");
@@ -1296,6 +1324,7 @@ static void build_panel_pomo(lv_obj_t *parent)
 
     /* 下排右卡：估算费用 */
     c = make_plain(parent, 246, 342, 226, 122);
+    daily_card[4] = c;
     lv_obj_set_style_radius(c, CARD_RADIUS, LV_PART_MAIN);
     lv_obj_set_style_bg_color(c, lv_color_hex(CARD_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, LV_PART_MAIN);
@@ -1344,51 +1373,51 @@ static void prism_apply_positions(void)
         return;
     }
 
-    lv_obj_set_pos(prism_ring_bg, PRISM_CX - 172 - tx / 4,
-                   PRISM_CY - 172 - ty / 4);
-    lv_obj_set_pos(prism_arc_r, PRISM_CX - 164 - tx / 3,
-                   PRISM_CY - 164 - ty / 3);
-    lv_obj_set_pos(prism_arc_c, PRISM_CX - 153 + (tx * 3) / 10,
-                   PRISM_CY - 153 + (ty * 3) / 10);
-    lv_obj_set_pos(prism_arc_b, PRISM_CX - 153 + (tx * 2) / 10,
-                   PRISM_CY - 153 + (ty * 2) / 10);
-    lv_obj_set_pos(prism_arc_g, PRISM_CX - 141 + tx / 2,
-                   PRISM_CY - 141 + ty / 2);
+    lv_obj_set_pos(prism_ring_bg, PRISM_CX - ps(172) - tx / 4,
+                   PRISM_CY - ps(172) - ty / 4);
+    lv_obj_set_pos(prism_arc_r, PRISM_CX - ps(164) - tx / 3,
+                   PRISM_CY - ps(164) - ty / 3);
+    lv_obj_set_pos(prism_arc_c, PRISM_CX - ps(153) + (tx * 3) / 10,
+                   PRISM_CY - ps(153) + (ty * 3) / 10);
+    lv_obj_set_pos(prism_arc_b, PRISM_CX - ps(153) + (tx * 2) / 10,
+                   PRISM_CY - ps(153) + (ty * 2) / 10);
+    lv_obj_set_pos(prism_arc_g, PRISM_CX - ps(141) + tx / 2,
+                   PRISM_CY - ps(141) + ty / 2);
 
     for (int i = 0; i < PRISM_STAR_COUNT; i++) {
-        int px = PRISM_CX + kPrismStars[i].dx - kPrismStars[i].size / 2 +
-                 (tx * kPrismStars[i].depth) / 10;
-        int py = PRISM_CY + kPrismStars[i].dy - kPrismStars[i].size / 2 +
-                 (ty * kPrismStars[i].depth) / 10;
-        lv_obj_set_pos(prism_star[i], px, py);
+        int px_s = PRISM_CX + ps(kPrismStars[i].dx) - kPrismStars[i].size / 2 +
+                   (tx * kPrismStars[i].depth) / 10;
+        int py_s = PRISM_CY + ps(kPrismStars[i].dy) - kPrismStars[i].size / 2 +
+                   (ty * kPrismStars[i].depth) / 10;
+        lv_obj_set_pos(prism_star[i], px_s, py_s);
     }
 
     /* 桌宠视窗胶囊：随呼吸上下微浮 */
     lv_obj_set_pos(prism_pet_clip,
-                   PRISM_CX - (PRISM_PET_W + 6) / 2 + (tx * 6) / 10,
-                   104 + s_prism_bob + (ty * 6) / 10);
+                   PRISM_CX - ps(PRISM_PET_W + 6) / 2 + (tx * 6) / 10,
+                   px(92) + s_prism_bob + (ty * 6) / 10);
 
     if (s_has_pet_frame) {
-        time_y = 266;
-        time_split = 3;
+        time_y = px(298);
+        time_split = s_prism_on ? 1 : 2;
     } else {
-        time_y = 186;
-        time_split = 4;
+        time_y = px(208);
+        time_split = s_prism_on ? 1 : 3;
     }
 
-    /* RGB 三层色散时钟：青色左偏、品红右偏、纯白前景主层 */
+    /* RGB 三层色散时钟：棱镜模式下收窄偏移以减少物理重影叠加 */
     lv_obj_set_pos(prism_time_c, 60 - time_split + tx,
-                   time_y - 1 + ty);
+                   time_y - (s_prism_on ? 0 : 1) + ty);
     lv_obj_set_pos(prism_time_m, 60 + time_split + tx,
-                   time_y + 1 + ty);
+                   time_y + (s_prism_on ? 0 : 1) + ty);
     lv_obj_set_pos(prism_time_w, 60 + tx, time_y + ty);
 
     lv_obj_set_pos(prism_top_badge, 120 + (tx * 7) / 10,
-                   152 + (ty * 7) / 10);
-    lv_obj_set_pos(prism_spec_box, PRISM_CX - 82 + (tx * 8) / 10,
-                   268 + (ty * 8) / 10);
+                   px(152) + (ty * 7) / 10);
+    lv_obj_set_pos(prism_spec_box, PRISM_CX - ps(82) + (tx * 8) / 10,
+                   px(268) + (ty * 8) / 10);
     lv_obj_set_pos(prism_status_lbl, 90 + (tx * 8) / 10,
-                   (s_has_pet_frame ? 338 : 292) + (ty * 8) / 10);
+                   px(s_has_pet_frame ? 350 : 292) + (ty * 8) / 10);
 }
 
 static void prism_anim_cb(void *var, int32_t v)
@@ -1406,7 +1435,7 @@ static void prism_anim_cb(void *var, int32_t v)
     lv_arc_set_rotation(prism_arc_c, (uint32_t)((360 - (deg * 3) / 2 % 360) % 360));
     lv_arc_set_rotation(prism_arc_b, (uint32_t)((180 + (360 - (deg * 3) / 2 % 360)) % 360));
     lv_arc_set_rotation(prism_arc_g, (uint32_t)((90 + deg / 2) % 360));
-    lv_obj_set_y(prism_pet_clip, 104 + s_prism_bob + (s_prism_tilt_y * 6) / 10);
+    lv_obj_set_y(prism_pet_clip, px(92) + s_prism_bob + (s_prism_tilt_y * 6) / 10);
 }
 
 static void prism_set_anim(bool run)
@@ -1477,7 +1506,7 @@ static void refresh_prism_view(void)
             break;
         }
     } else {
-        snprintf(status_buf, sizeof(status_buf), "全息棱镜");
+        status_buf[0] = '\0';
     }
 
     lv_obj_set_style_arc_color(prism_arc_c, lv_color_hex(c_main), LV_PART_INDICATOR);
@@ -1495,6 +1524,7 @@ static void refresh_prism_view(void)
     lv_label_set_text(prism_time_m, clk);
     lv_label_set_text(prism_time_w, clk);
     lv_label_set_text(prism_status_lbl, status_buf);
+    lv_obj_set_hidden(prism_status_lbl, status_buf[0] == '\0');
 
     if (s_has_pet_frame) {
         lv_image_set_src(prism_pet_img, &frame_dsc);
@@ -1540,19 +1570,27 @@ static const lv_point_precise_t kCornerPts[4][3] = {
     { {398, 424},{424, 424},{424, 398}},
 };
 
+static const lv_point_precise_t kCornerPtsSafe[4][3] = {
+    { {56, 82},  {56, 56},  {82, 56}  },
+    { {398, 56}, {424, 56}, {424, 82} },
+    { {56, 398}, {56, 424}, {82, 424} },
+    { {398, 424},{424, 424},{424, 398}},
+};
+
 static void build_panel_prism(lv_obj_t *parent)
 {
-    /* 四角光学对准框：每角用 1 个 lv_line（共 4 对象），框住 30~40mm 胶合棱镜安全投射区 */
+    /* 四角光学对准框：每角用 1 个 lv_line（共 4 对象），框住棱镜安全投射区 */
     for (int i = 0; i < 4; i++) {
         lv_obj_t *ln = lv_line_create(parent);
-        lv_line_set_points(ln, kCornerPts[i], 3);
+        lv_line_set_points(ln, s_prism_on ? kCornerPtsSafe[i] : kCornerPts[i], 3);
         lv_obj_set_style_line_color(ln, lv_color_hex(COLOR_PRISM_DIM), LV_PART_MAIN);
         lv_obj_set_style_line_width(ln, 2, LV_PART_MAIN);
         lv_obj_set_style_line_rounded(ln, true, LV_PART_MAIN);
     }
 
     /* 外圈暗青基准环 */
-    prism_ring_bg = make_plain(parent, PRISM_CX - 172, PRISM_CY - 172, 344, 344);
+    prism_ring_bg = make_plain(parent, PRISM_CX - ps(172), PRISM_CY - ps(172),
+                               ps(344), ps(344));
     lv_obj_set_style_radius(prism_ring_bg, LV_RADIUS_CIRCLE, LV_PART_MAIN);
     lv_obj_set_style_border_width(prism_ring_bg, 2, LV_PART_MAIN);
     lv_obj_set_style_border_color(prism_ring_bg, lv_color_hex(COLOR_PRISM_RING),
@@ -1560,10 +1598,10 @@ static void build_panel_prism(lv_obj_t *parent)
     lv_obj_set_style_border_opa(prism_ring_bg, LV_OPA_COVER, LV_PART_MAIN);
 
     /* RGB 分光色散轨道环 */
-    prism_arc_r = make_prism_arc(parent, 328, 4, COLOR_PRISM_MAG, 22, 108);
-    prism_arc_c = make_prism_arc(parent, 306, 6, COLOR_PRISM_CYAN, 200, 152);
-    prism_arc_b = make_prism_arc(parent, 306, 3, COLOR_PRISM_VIO, 20, 62);
-    prism_arc_g = make_prism_arc(parent, 282, 3, COLOR_PRISM_MINT, 115, 92);
+    prism_arc_r = make_prism_arc(parent, ps(328), 4, COLOR_PRISM_MAG, 22, 108);
+    prism_arc_c = make_prism_arc(parent, ps(306), 6, COLOR_PRISM_CYAN, 200, 152);
+    prism_arc_b = make_prism_arc(parent, ps(306), 3, COLOR_PRISM_VIO, 20, 62);
+    prism_arc_g = make_prism_arc(parent, ps(282), 3, COLOR_PRISM_MINT, 115, 92);
 
     /* 悬浮全息粒子 */
     for (int i = 0; i < PRISM_STAR_COUNT; i++) {
@@ -1576,8 +1614,8 @@ static void build_panel_prism(lv_obj_t *parent)
     }
 
     /* 悬浮桌宠胶囊视窗：不开启 clip_corner（LVGL 9 会申请整块离屏层，易撑爆 80KB 池） */
-    prism_pet_clip = make_plain(parent, PRISM_CX - (PRISM_PET_W + 6) / 2, 104,
-                                PRISM_PET_W + 6, PRISM_PET_H + 6);
+    prism_pet_clip = make_plain(parent, PRISM_CX - ps(PRISM_PET_W + 6) / 2, px(92),
+                                ps(PRISM_PET_W + 6), ps(PRISM_PET_H + 6));
     lv_obj_set_style_radius(prism_pet_clip, 6, LV_PART_MAIN);
     lv_obj_set_style_bg_color(prism_pet_clip, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(prism_pet_clip, LV_OPA_COVER, LV_PART_MAIN);
@@ -1592,7 +1630,7 @@ static void build_panel_prism(lv_obj_t *parent)
     lv_obj_set_clickable(prism_pet_img, false);
     lv_obj_set_pos(prism_pet_img, 3, 3);
     lv_image_set_pivot(prism_pet_img, 0, 0);
-    lv_image_set_scale(prism_pet_img, PRISM_PET_SCALE);
+    lv_image_set_scale(prism_pet_img, ps(PRISM_PET_SCALE));
     lv_image_set_antialias(prism_pet_img, false);
     lv_obj_set_hidden(prism_pet_img, true);
 
@@ -1602,22 +1640,22 @@ static void build_panel_prism(lv_obj_t *parent)
     lv_obj_set_style_text_letter_space(prism_top_badge, 4, LV_PART_MAIN);
     lv_label_set_text(prism_top_badge, "HOLO PRISM");
 
-    /* RGB 三层色散大时钟（noto_prism_68，锐利不虚化） */
-    prism_time_c = make_label(parent, 56, 186, 360, COLOR_PRISM_CYAN);
-    lv_obj_set_style_text_font(prism_time_c, &noto_prism_68, LV_PART_MAIN);
-    lv_obj_set_style_text_letter_space(prism_time_c, 4, LV_PART_MAIN);
+    /* RGB 三层色散时钟（montserrat_32，含完整 0-9 : - 字形，留出更大桌宠空间） */
+    prism_time_c = make_label(parent, 56, px(208), 360, COLOR_PRISM_CYAN);
+    lv_obj_set_style_text_font(prism_time_c, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_c, 3, LV_PART_MAIN);
     lv_obj_set_style_text_opa(prism_time_c, 190, LV_PART_MAIN);
     lv_label_set_text(prism_time_c, "--:--");
 
-    prism_time_m = make_label(parent, 64, 186, 360, COLOR_PRISM_MAG);
-    lv_obj_set_style_text_font(prism_time_m, &noto_prism_68, LV_PART_MAIN);
-    lv_obj_set_style_text_letter_space(prism_time_m, 4, LV_PART_MAIN);
+    prism_time_m = make_label(parent, 64, px(208), 360, COLOR_PRISM_MAG);
+    lv_obj_set_style_text_font(prism_time_m, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_m, 3, LV_PART_MAIN);
     lv_obj_set_style_text_opa(prism_time_m, 190, LV_PART_MAIN);
     lv_label_set_text(prism_time_m, "--:--");
 
-    prism_time_w = make_label(parent, 60, 186, 360, COLOR_TEXT);
-    lv_obj_set_style_text_font(prism_time_w, &noto_prism_68, LV_PART_MAIN);
-    lv_obj_set_style_text_letter_space(prism_time_w, 4, LV_PART_MAIN);
+    prism_time_w = make_label(parent, 60, px(208), 360, COLOR_TEXT);
+    lv_obj_set_style_text_font(prism_time_w, &lv_font_montserrat_32, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(prism_time_w, 3, LV_PART_MAIN);
     lv_label_set_text(prism_time_w, "--:--");
 
     /* 无桌宠时的彩虹分光条 */
@@ -1630,10 +1668,11 @@ static void build_panel_prism(lv_obj_t *parent)
         lv_obj_set_style_bg_opa(prism_spec_bar[i], LV_OPA_COVER, LV_PART_MAIN);
     }
 
-    /* 状态提示文字 */
-    prism_status_lbl = make_label(parent, 90, 292, 300, COLOR_PRISM_CYAN);
+    /* 状态提示文字（未连接时隐藏，不显示“全息棱镜”） */
+    prism_status_lbl = make_label(parent, 90, px(292), 300, COLOR_PRISM_CYAN);
     lv_obj_set_style_text_font(prism_status_lbl, &noto_ui_24, LV_PART_MAIN);
-    lv_label_set_text(prism_status_lbl, "全息棱镜");
+    lv_label_set_text(prism_status_lbl, "");
+    lv_obj_set_hidden(prism_status_lbl, true);
 
     refresh_prism_view();
 }
@@ -2372,8 +2411,134 @@ void pet_ui_set_cycle_state(bool on)
     }
 }
 
+static void apply_prism_safe_area(void)
+{
+    if (!bar_view || !panel[0]) {
+        return;
+    }
+
+    /* 顶栏跑马灯收拢进 80% 安全区（x: 48..432, y: 48） */
+    lv_obj_set_pos(bar_view, s_prism_on ? PRISM_SAFE_PAD : 0,
+                   s_prism_on ? PRISM_SAFE_PAD : 0);
+    lv_obj_set_width(bar_view, ps(PET_UI_SCREEN_W));
+
+    /* 面板 0：桌宠与三张状态卡 */
+    apply_layout();
+
+    /* 面板 1：桥接机资源 2×2 环形进度卡 */
+    for (int i = 0; i < SYS_ROWS; i++) {
+        int col = i % 2;
+        int row = i / 2;
+        int x = SYS_CARD_X + col * (SYS_CARD_W + SYS_CARD_GAP);
+        int y = SYS_CARD_Y0 + row * (SYS_CARD_H + SYS_CARD_GAP);
+        lv_obj_t *card_obj = lv_obj_get_child(panel[1], i);
+        if (!card_obj) {
+            continue;
+        }
+        lv_obj_set_pos(card_obj, px(x), px(y));
+        lv_obj_set_size(card_obj, ps(SYS_CARD_W), ps(SYS_CARD_H));
+        lv_obj_t *title = lv_obj_get_child(card_obj, 0);
+        if (title) {
+            lv_obj_set_pos(title, ps(SYS_TITLE_X), ps(SYS_TITLE_Y));
+            lv_obj_set_width(title, ps(120));
+        }
+        lv_obj_set_pos(sys_arc[i], ps((SYS_CARD_W - SYS_ARC_SIZE) / 2), ps(36));
+        lv_obj_set_size(sys_arc[i], ps(SYS_ARC_SIZE), ps(SYS_ARC_SIZE));
+        lv_obj_set_style_arc_width(sys_arc[i], ps(SYS_ARC_W), LV_PART_MAIN);
+        lv_obj_set_style_arc_width(sys_arc[i], ps(SYS_ARC_W), LV_PART_INDICATOR);
+        lv_obj_set_width(sys_value[i], ps(SYS_ARC_SIZE));
+        lv_obj_align(sys_value[i], LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_pos(sys_sub[i], 0, ps(SYS_SUB_Y));
+        lv_obj_set_width(sys_sub[i], ps(SYS_CARD_W));
+    }
+
+    /* 面板 2：服务状态汇总 + 3×3 图标格 + 模型档案行 */
+    if (svc_sum_dot && svc_sum_text) {
+        lv_obj_set_pos(svc_sum_dot, px(SVC_SUM_DOT_X), px(SVC_SUM_Y + 8));
+        lv_obj_set_pos(svc_sum_text, px(SVC_SUM_TEXT_X), px(SVC_SUM_Y));
+        lv_obj_set_width(svc_sum_text, ps(200));
+    }
+    for (int i = 0; i < PET_UI_SVC_MAX; i++) {
+        int col = i % 3;
+        int row = i / 3;
+        int x = SVC_CELL_X0 + col * (SVC_CELL_W + SVC_CELL_GAP);
+        int y = SVC_CELL_Y0 + row * (SVC_CELL_H + SVC_CELL_GAP);
+        if (!svc_cell[i]) {
+            continue;
+        }
+        lv_obj_set_pos(svc_cell[i], px(x), px(y));
+        lv_obj_set_size(svc_cell[i], ps(SVC_CELL_W), ps(SVC_CELL_H));
+        lv_obj_set_pos(svc_icon[i], ps((SVC_CELL_W - PET_ICON_SIZE) / 2),
+                       ps(SVC_CELL_ICON_Y));
+        lv_obj_set_pos(svc_tag[i], 0, ps(SVC_CELL_TAG_Y));
+        lv_obj_set_width(svc_tag[i], ps(SVC_CELL_W));
+        lv_obj_set_pos(svc_ms[i], 0, ps(SVC_CELL_MS_Y));
+        lv_obj_set_width(svc_ms[i], ps(SVC_CELL_W));
+    }
+    if (svc_model_lbl) {
+        lv_obj_set_pos(svc_model_lbl, px(SVC_MODEL_X), px(SVC_MODEL_Y));
+        lv_obj_set_width(svc_model_lbl, ps(SVC_MODEL_W));
+    }
+
+    /* 面板 3：今日统计 */
+    if (daily_badge && daily_clock && daily_card[0]) {
+        lv_obj_set_pos(daily_badge, px(16), px(58));
+        lv_obj_set_width(daily_badge, ps(220));
+        lv_obj_set_pos(daily_clock, px(320), px(58));
+        lv_obj_set_width(daily_clock, ps(144));
+
+        lv_obj_set_pos(daily_card[0], px(8), px(98));
+        lv_obj_set_size(daily_card[0], ps(226), ps(138));
+        lv_obj_set_pos(daily_title[0], ps(16), ps(14));
+        lv_obj_set_pos(daily_done_val, ps(16), ps(46));
+        lv_obj_set_pos(daily_title[1], ps(16), ps(106));
+
+        lv_obj_set_pos(daily_card[1], px(246), px(98));
+        lv_obj_set_size(daily_card[1], ps(226), ps(138));
+        lv_obj_set_pos(daily_title[2], ps(16), ps(14));
+        lv_obj_set_pos(daily_tok_val, ps(16), ps(54));
+        lv_obj_set_pos(daily_tok_sub, ps(16), ps(106));
+
+        lv_obj_set_pos(daily_card[2], px(8), px(248));
+        lv_obj_set_size(daily_card[2], ps(464), ps(82));
+        lv_obj_set_pos(daily_in_lbl, ps(16), ps(16));
+        lv_obj_set_width(daily_in_lbl, ps(180));
+        lv_obj_set_pos(daily_out_lbl, ps(268), ps(16));
+        lv_obj_set_width(daily_out_lbl, ps(180));
+        lv_obj_set_pos(daily_track, ps(16), ps(46));
+        lv_obj_set_size(daily_track, ps(432), ps(16));
+        lv_obj_set_height(daily_bar_in, ps(16));
+        lv_obj_set_height(daily_bar_out, ps(16));
+        refresh_daily_view();
+
+        lv_obj_set_pos(daily_card[3], px(8), px(342));
+        lv_obj_set_size(daily_card[3], ps(226), ps(122));
+        lv_obj_set_pos(daily_title[3], ps(16), ps(18));
+        lv_obj_set_pos(daily_time_val, ps(16), ps(56));
+
+        lv_obj_set_pos(daily_card[4], px(246), px(342));
+        lv_obj_set_size(daily_card[4], ps(226), ps(122));
+        lv_obj_t *cost_t = lv_obj_get_child(daily_card[4], 0);
+        if (cost_t) {
+            lv_obj_set_pos(cost_t, ps(16), ps(18));
+        }
+        lv_obj_set_pos(daily_cost_val, ps(16), ps(56));
+    }
+
+    /* 面板 4：全息棱镜按需重建 */
+    if (s_panel == PET_UI_PANEL_PRISM && prism_ring_bg) {
+        prism_destroy();
+        prism_ensure();
+        refresh_prism_view();
+        prism_set_anim(true);
+    }
+
+    lv_obj_invalidate(lv_screen_active());
+}
+
 void pet_ui_set_prism_state(bool active)
 {
+    bool changed = (s_prism_on != active);
     s_prism_on = active;
     if (prism_pill) {
         lv_color_t fg = lv_color_hex(active ? COLOR_PRISM_CYAN : COLOR_MUTED);
@@ -2392,6 +2557,9 @@ void pet_ui_set_prism_state(bool active)
         if (lbl) {
             lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
         }
+    }
+    if (changed) {
+        apply_prism_safe_area();
     }
 }
 
