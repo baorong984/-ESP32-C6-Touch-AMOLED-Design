@@ -14,6 +14,7 @@ static uint8_t s_layout_index;
 static bool s_started;
 static bool s_was_linked = true;
 static bool s_on_battery;
+static bool s_keep_awake;
 static volatile bool s_activity_pending; /* 可能来自 LVGL 任务 */
 
 static void apply_level(pet_guard_level_t level)
@@ -60,6 +61,7 @@ void pet_guard_init(const pet_guard_ops_t *ops)
     s_started = false;
     s_was_linked = true;
     s_on_battery = false;
+    s_keep_awake = false;
     s_activity_pending = false;
 
     apply_level(PET_GUARD_ACTIVE);
@@ -68,6 +70,14 @@ void pet_guard_init(const pet_guard_ops_t *ops)
 void pet_guard_set_battery_mode(bool on_battery)
 {
     s_on_battery = on_battery;
+}
+
+void pet_guard_set_keep_awake(bool on)
+{
+    s_keep_awake = on;
+    if (on) {
+        s_activity_pending = true;
+    }
 }
 
 void pet_guard_activity(void)
@@ -113,7 +123,7 @@ void pet_guard_tick(int64_t now_ms, bool linked)
     s_last_tick_ms = now_ms;
 
     if (s_on_battery) {
-        /* 电池模式：按活动计时 1min 降亮、3min 熄屏 */
+        /* 电池模式：按活动计时 1min 降亮、3min 熄屏（棱镜开时同样生效） */
         dim_at = s_last_activity_ms + PET_GUARD_BATT_DIM_MS;
         off_at = s_last_activity_ms + PET_GUARD_BATT_OFF_MS;
         level = PET_GUARD_ACTIVE;
@@ -122,8 +132,8 @@ void pet_guard_tick(int64_t now_ms, bool linked)
         } else if (now_ms >= dim_at) {
             level = PET_GUARD_DIM;
         }
-    } else if (linked) {
-        /* 插线且已桥接：固定按用户设置的亮度常亮展示（防烧屏靠像素位移/布局轮换） */
+    } else if (s_keep_awake || linked) {
+        /* 插线且（已桥接 或 棱镜模式）：常亮展示（防烧屏靠像素位移/布局轮换），仅手动按键息屏 */
         level = PET_GUARD_ACTIVE;
     } else {
         /* 插线但未桥接：不降亮；按最后操作/断连时间 10s 自动熄屏；

@@ -360,6 +360,19 @@ static uint32_t take_keys(char *text)
 static bool s_cycle_auto;
 static TickType_t s_cycle_at;
 
+/* 独立棱镜模式开关（复用 s_cfg.prism_mirror 持久化：0=关，2=开垂直翻转），对面板 0~4 统一生效 */
+static inline bool is_prism_mode_on(void)
+{
+    return s_cfg.prism_mirror == 2;
+}
+
+static inline uint8_t current_prism_mirror(void)
+{
+    return is_prism_mode_on() ? 2 : 0;
+}
+
+static void apply_rotation(int rot);
+
 /* 切面板是用户操作：算活动，保存面板到 NVS，并告诉主机现在该推哪一组数据 */
 static void on_panel(int idx)
 {
@@ -470,7 +483,7 @@ static void guard_set_display_on(bool on)
 
 static void guard_set_offset(int dx, int dy)
 {
-    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+    if (!s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
         pet_ui_set_offset(dx, dy);
         Lvgl_unlock();
     }
@@ -478,7 +491,7 @@ static void guard_set_offset(int dx, int dy)
 
 static void guard_set_layout(int idx)
 {
-    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+    if (!s_screen_off && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
         pet_ui_set_layout(idx);
         Lvgl_unlock();
     }
@@ -486,7 +499,7 @@ static void guard_set_layout(int idx)
 
 static void apply_rotation(int rot)
 {
-    user_display->Set_Rotation(rot, s_cfg.prism_mirror);
+    user_display->Set_Rotation(rot, current_prism_mirror());
     s_rot = rot;
 }
 
@@ -685,28 +698,15 @@ static void do_menu_act(int act)
         play_sound_if_allowed(PET_SOUND_TAP);
         break;
     case PET_UI_ACT_PRISM: {
-        static int s_prev_panel;
-        if (pet_ui_panel() == PET_UI_PANEL_PRISM) {
-            pet_ui_set_panel(s_prev_panel < PET_UI_PANEL_PRISM ? s_prev_panel : 0);
-            pet_ui_toast("棱镜关");
-        } else {
-            s_prev_panel = pet_ui_panel();
-            pet_ui_set_panel(PET_UI_PANEL_PRISM);
-            pet_ui_toast("棱镜开");
-        }
-        break;
-    }
-    case PET_UI_ACT_MIRROR: {
-        static const char *const kMirNames[4] = {"无", "水平", "垂直", "双向"};
-        s_cfg.prism_mirror = (uint8_t)((s_cfg.prism_mirror + 1) & 3);
+        bool next = !is_prism_mode_on();
+        s_cfg.prism_mirror = next ? 2 : 0;
         apply_rotation(s_rot);
+        pet_guard_set_keep_awake(next);
+        pet_ui_set_prism_state(next);
         save_cfg_now();
-        pet_ui_set_prism_state(pet_ui_panel() == PET_UI_PANEL_PRISM,
-                               s_cfg.prism_mirror);
         vTaskDelay(pdMS_TO_TICKS(ROT_SETTLE_MS));
         pet_ui_redraw_all();
-        snprintf(buf, sizeof(buf), "镜像 %s", kMirNames[s_cfg.prism_mirror]);
-        pet_ui_toast(buf);
+        pet_ui_toast(next ? "棱镜开" : "棱镜关");
         break;
     }
     default:
@@ -824,9 +824,7 @@ extern "C" void app_main(void)
                                    BSP_LCD_TOUCH_INT, BSP_LCD_TOUCH_RST,
                                    BSP_LCD_SPI_NUM);
     user_display->DisplayPort_TouchInit();
-    if (s_rot != ROT_DOWN || s_cfg.prism_mirror != 0) {
-        apply_rotation(s_rot);
-    }
+    apply_rotation(s_rot);
     Lvgl_PortInit(*user_display);
     ESP_LOGI(TAG, "BOOTSTEP lvgl port ok");
     touch_wake_init();
@@ -847,8 +845,7 @@ extern "C" void app_main(void)
         pet_ui_set_sound_state(s_cfg.mute, s_cfg.vol);
         pet_ui_set_imu_state(s_cfg.imu_gestures);
         pet_ui_set_cycle_state(s_cfg.cycle);
-        pet_ui_set_prism_state(s_cfg.panel == PET_UI_PANEL_PRISM,
-                               s_cfg.prism_mirror);
+        pet_ui_set_prism_state(is_prism_mode_on());
         pet_ui_set_pomo(&s_pomo);
         if (s_cfg.panel > 0 && s_cfg.panel < PET_UI_PANEL_COUNT) {
             pet_ui_set_panel(s_cfg.panel);
@@ -861,6 +858,7 @@ extern "C" void app_main(void)
     pet_guard_init(&kGuardOps);
     ESP_LOGI(TAG, "BOOTSTEP pet_guard_init ok");
     pet_guard_set_battery_mode(s_on_battery);
+    pet_guard_set_keep_awake(is_prism_mode_on());
 
     pet_font_init();
     ESP_LOGI(TAG, "BOOTSTEP pet_font_init ok");
@@ -966,18 +964,31 @@ extern "C" void app_main(void)
                 s_on_battery = on_batt;
                 pet_guard_set_battery_mode(s_on_battery);
                 guard_set_brightness(PET_GUARD_BRIGHTNESS_ACTIVE);
-                s_pomo.offline = s_on_battery && !shown_connected;
                 if (s_on_battery) {
+                    /* VBUS 已断，USB 串口不可能保持连接：立即退出连接态，避免傻等 30s 超时 */
+                    shown_connected = false;
+                    has_done_base = false;
+                    s_status.connected = false;
+                    s_pomo.offline = true;
                     s_unplug_since = xTaskGetTickCount();
+                    ui_update();
                 } else {
+                    s_pomo.offline = false;
                     s_unplug_since = 0;
                     if (s_toy_mode) {
                         set_toy_mode(false);
                     }
                 }
-                if (!s_toy_mode && Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                    pet_ui_set_pomo(&s_pomo);
-                    pet_ui_toast(s_on_battery ? "电池模式" : "USB供电");
+                /* 拔插瞬间立即刷新顶栏电量与充电态，避免滞后 30s */
+                last_batt = xTaskGetTickCount();
+                uint8_t pct = Axp2101_GetBatteryPercent();
+                bool charging = Axp2101_IsCharging();
+                if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
+                    pet_ui_set_battery(pct, charging);
+                    if (!s_toy_mode) {
+                        pet_ui_set_pomo(&s_pomo);
+                        pet_ui_toast(s_on_battery ? "电池模式" : "USB供电");
+                    }
                     Lvgl_unlock();
                 }
             }
@@ -1295,14 +1306,14 @@ extern "C" void app_main(void)
             }
         }
 
-        /* 桌面循环：每分钟在面板 0..2 之间轮换；息屏或离线强制时钟面板时暂停 */
+        /* 桌面循环：每分钟在面板 0..2 之间轮换；息屏、棱镜模式或离线强制时钟面板时暂停 */
         if (s_cfg.cycle && !s_screen_off && !s_auto_offline_panel &&
+            !is_prism_mode_on() &&
             pet_guard_level() != PET_GUARD_OFF &&
             xTaskGetTickCount() - s_cycle_at >= pdMS_TO_TICKS(CYCLE_INTERVAL_MS)) {
             s_cycle_at = xTaskGetTickCount();
             if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
                 int cur = pet_ui_panel();
-
                 s_cycle_auto = true;
                 pet_ui_set_panel(cur < CYCLE_LAST_PANEL ? cur + 1 : 0);
                 s_cycle_auto = false;
@@ -1324,7 +1335,7 @@ extern "C" void app_main(void)
                 if (qmi8658_ready() && qmi8658_accel_mg(&rx, &ry, &rz)) {
                     static int16_t s_prev_sx, s_prev_sy;
                     int16_t sx = 0, sy = 0;
-                    map_accel_to_screen(rx, ry, s_rot, s_cfg.prism_mirror, &sx, &sy);
+                    map_accel_to_screen(rx, ry, s_rot, current_prism_mirror(), &sx, &sy);
                     /* 明显倾斜/转动视为用户正在手持把玩，重置电池空闲熄屏计时 */
                     int d = (sx > s_prev_sx ? sx - s_prev_sx : s_prev_sx - sx) +
                             (sy > s_prev_sy ? sy - s_prev_sy : s_prev_sy - sy);

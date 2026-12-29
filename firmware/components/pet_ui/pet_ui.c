@@ -184,7 +184,6 @@ static lv_obj_t *prism_time_w;
 static lv_obj_t *prism_spec_box;
 static lv_obj_t *prism_spec_bar[PRISM_SPEC_COUNT];
 static lv_obj_t *prism_status_lbl;
-static lv_obj_t *prism_mirror_lbl;
 static int32_t s_prism_phase;
 static int s_prism_bob;
 static int s_prism_tilt_x;
@@ -194,14 +193,6 @@ static bool s_has_pet_frame;
 static bool s_prism_connected;
 static pet_action_t s_prism_action;
 static uint16_t s_prism_counts[COL_COUNT];
-static uint8_t s_prism_mirror;
-
-static const char *const kMirrorNames[4] = {
-    "无", "水平", "垂直", "双向",
-};
-static const char *const kMirrorFull[4] = {
-    "镜像: 无", "镜像: 水平", "镜像: 垂直", "镜像: 双向",
-};
 
 static lv_obj_t *batt_body[BAR_COPIES];
 static lv_obj_t *batt_fill[BAR_COPIES];
@@ -345,7 +336,6 @@ static lv_obj_t *mute_tile;
 static lv_obj_t *imu_tile;
 static lv_obj_t *cycle_tile;
 static lv_obj_t *prism_pill;
-static lv_obj_t *mirror_pill;
 static bool s_rotate_on = true;
 static bool s_muted;
 static uint8_t s_sound_vol = 70;
@@ -417,7 +407,6 @@ static void shade_destroy(void)
     imu_tile = NULL;
     cycle_tile = NULL;
     prism_pill = NULL;
-    mirror_pill = NULL;
     s_shade_px = 0;
     s_shade_drag = false;
 }
@@ -508,17 +497,10 @@ static void shade_tile_click_cb(lv_event_t *e)
         settings_open();
         return;
     }
-    if (act == PET_UI_ACT_PRISM) {
-        shade_destroy();
-        if (s_menu_cb) {
-            s_menu_cb(act);
-        }
-        return;
-    }
     /* 其余动作交给 main；除唤醒和开关类磁贴外都先收起面板 */
     if (act != PET_UI_ACT_WAKE && act != PET_UI_ACT_ROTATE &&
         act != PET_UI_ACT_MUTE && act != PET_UI_ACT_IMU_TOGGLE &&
-        act != PET_UI_ACT_CYCLE && act != PET_UI_ACT_MIRROR) {
+        act != PET_UI_ACT_CYCLE && act != PET_UI_ACT_PRISM) {
         shade_slide_to(0);
     }
     if (s_menu_cb) {
@@ -611,51 +593,38 @@ static void shade_ensure(void)
         }
     }
 
-    /* 底部双胶囊：全息棱镜模式开关 + 硬件 MADCTL 镜像轴循环 */
+    /* 底部胶囊：全息棱镜模式开关（默认已固定垂直镜像，无需方向切换） */
     {
-        static const int kPillActs[2] = {PET_UI_ACT_PRISM, PET_UI_ACT_MIRROR};
-        static const lv_image_dsc_t *const kPillIcons[2] = {
-            &ui_icon_prism, &ui_icon_mirror
-        };
-        static const char *const kPillLabels[2] = {"棱镜", "无"};
-
-        for (int i = 0; i < 2; i++) {
-            lv_obj_t *pill = lv_button_create(shade);
-            lv_obj_set_size(pill, PRISM_PILL_W, PRISM_PILL_H);
-            lv_obj_set_pos(pill, TILE_MX + i * (PRISM_PILL_W + PRISM_PILL_GAP),
-                           PRISM_PILL_Y);
-            lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-            lv_obj_set_style_border_width(pill, 1, LV_PART_MAIN);
-            lv_obj_set_style_border_color(pill, lv_color_hex(COLOR_PRISM_DIM),
-                                          LV_PART_MAIN);
-            lv_obj_set_style_shadow_width(pill, 0, LV_PART_MAIN);
-            lv_obj_set_style_bg_color(pill, lv_color_hex(COLOR_BTN),
+        lv_obj_t *pill = lv_button_create(shade);
+        lv_obj_set_size(pill, PRISM_PILL_W * 2 + PRISM_PILL_GAP, PRISM_PILL_H);
+        lv_obj_set_pos(pill, TILE_MX, PRISM_PILL_Y);
+        lv_obj_set_style_radius(pill, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_border_width(pill, 1, LV_PART_MAIN);
+        lv_obj_set_style_border_color(pill, lv_color_hex(COLOR_PRISM_DIM),
                                       LV_PART_MAIN);
-            lv_obj_set_style_pad_all(pill, 0, LV_PART_MAIN);
+        lv_obj_set_style_shadow_width(pill, 0, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(pill, lv_color_hex(COLOR_BTN),
+                                  LV_PART_MAIN);
+        lv_obj_set_style_pad_all(pill, 0, LV_PART_MAIN);
 
-            lv_obj_t *ic = lv_image_create(pill);
-            lv_image_set_src(ic, kPillIcons[i]);
-            lv_obj_set_size(ic, 28, 28);
-            lv_obj_align(ic, LV_ALIGN_LEFT_MID, 38, 0);
-            lv_obj_set_style_image_recolor(ic, lv_color_hex(COLOR_PRISM_CYAN),
-                                           LV_PART_MAIN);
-            lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_t *ic = lv_image_create(pill);
+        lv_image_set_src(ic, &ui_icon_prism);
+        lv_obj_set_size(ic, 28, 28);
+        lv_obj_align(ic, LV_ALIGN_CENTER, -34, 0);
+        lv_obj_set_style_image_recolor(ic, lv_color_hex(COLOR_PRISM_CYAN),
+                                       LV_PART_MAIN);
+        lv_obj_set_style_image_recolor_opa(ic, LV_OPA_COVER, LV_PART_MAIN);
 
-            lbl = lv_label_create(pill);
-            lv_label_set_text(lbl, kPillLabels[i]);
-            lv_obj_set_style_text_font(lbl, &noto_ui_24, LV_PART_MAIN);
-            lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_TEXT),
-                                        LV_PART_MAIN);
-            lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 78, 0);
+        lbl = lv_label_create(pill);
+        lv_label_set_text(lbl, "棱镜");
+        lv_obj_set_style_text_font(lbl, &noto_ui_24, LV_PART_MAIN);
+        lv_obj_set_style_text_color(lbl, lv_color_hex(COLOR_TEXT),
+                                    LV_PART_MAIN);
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 20, 0);
 
-            lv_obj_add_event_cb(pill, shade_tile_click_cb, LV_EVENT_CLICKED,
-                                (void *)(uintptr_t)kPillActs[i]);
-            if (i == 0) {
-                prism_pill = pill;
-            } else {
-                mirror_pill = pill;
-            }
-        }
+        lv_obj_add_event_cb(pill, shade_tile_click_cb, LV_EVENT_CLICKED,
+                            (void *)(uintptr_t)PET_UI_ACT_PRISM);
+        prism_pill = pill;
     }
 
     handle = lv_obj_create(shade);
@@ -670,7 +639,7 @@ static void shade_ensure(void)
     pet_ui_set_sound_state(s_muted, s_sound_vol);
     pet_ui_set_imu_state(s_imu_on);
     pet_ui_set_cycle_state(s_cycle_on);
-    pet_ui_set_prism_state(s_prism_on, s_prism_mirror);
+    pet_ui_set_prism_state(s_prism_on);
 }
 
 static void settings_close_cb(lv_event_t *e)
@@ -1526,7 +1495,6 @@ static void refresh_prism_view(void)
     lv_label_set_text(prism_time_m, clk);
     lv_label_set_text(prism_time_w, clk);
     lv_label_set_text(prism_status_lbl, status_buf);
-    lv_label_set_text(prism_mirror_lbl, kMirrorFull[s_prism_mirror & 3]);
 
     if (s_has_pet_frame) {
         lv_image_set_src(prism_pet_img, &frame_dsc);
@@ -1667,11 +1635,6 @@ static void build_panel_prism(lv_obj_t *parent)
     lv_obj_set_style_text_font(prism_status_lbl, &noto_ui_24, LV_PART_MAIN);
     lv_label_set_text(prism_status_lbl, "全息棱镜");
 
-    /* 底部极暗镜像轴提示：放在外环正下方（底部对准框之间），避免与旋转光环重叠 */
-    prism_mirror_lbl = make_label(parent, 140, 422, 200, 0x3D6D7E);
-    lv_obj_set_style_text_font(prism_mirror_lbl, &noto_ui_16, LV_PART_MAIN);
-    lv_label_set_text(prism_mirror_lbl, kMirrorFull[0]);
-
     refresh_prism_view();
 }
 
@@ -1697,7 +1660,6 @@ static void prism_destroy(void)
     prism_spec_box = NULL;
     memset(prism_spec_bar, 0, sizeof(prism_spec_bar));
     prism_status_lbl = NULL;
-    prism_mirror_lbl = NULL;
 }
 
 static void prism_ensure(void)
@@ -1734,7 +1696,6 @@ static void apply_panel(void)
     if (is_prism) {
         refresh_prism_view();
     }
-    pet_ui_set_prism_state(is_prism, s_prism_mirror);
 }
 
 static char s_bar_text[PET_UI_LABEL_MAX];
@@ -2411,13 +2372,9 @@ void pet_ui_set_cycle_state(bool on)
     }
 }
 
-void pet_ui_set_prism_state(bool active, uint8_t mirror)
+void pet_ui_set_prism_state(bool active)
 {
     s_prism_on = active;
-    s_prism_mirror = mirror & 3;
-    if (prism_mirror_lbl) {
-        lv_label_set_text(prism_mirror_lbl, kMirrorFull[s_prism_mirror]);
-    }
     if (prism_pill) {
         lv_color_t fg = lv_color_hex(active ? COLOR_PRISM_CYAN : COLOR_MUTED);
         lv_obj_set_style_bg_color(prism_pill,
@@ -2433,26 +2390,6 @@ void pet_ui_set_prism_state(bool active, uint8_t mirror)
             lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
         }
         if (lbl) {
-            lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
-        }
-    }
-    if (mirror_pill) {
-        bool mir_on = s_prism_mirror != 0;
-        lv_color_t fg = lv_color_hex(mir_on ? COLOR_PRISM_MAG : COLOR_TEXT);
-        lv_obj_set_style_bg_color(mirror_pill,
-                                  lv_color_hex(mir_on ? 0x321426 : COLOR_BTN),
-                                  LV_PART_MAIN);
-        lv_obj_set_style_border_color(mirror_pill,
-                                      lv_color_hex(mir_on ? COLOR_PRISM_MAG
-                                                          : COLOR_PRISM_DIM),
-                                      LV_PART_MAIN);
-        lv_obj_t *ic = lv_obj_get_child(mirror_pill, 0);
-        lv_obj_t *lbl = lv_obj_get_child(mirror_pill, 1);
-        if (ic) {
-            lv_obj_set_style_image_recolor(ic, fg, LV_PART_MAIN);
-        }
-        if (lbl) {
-            lv_label_set_text(lbl, kMirrorNames[s_prism_mirror]);
             lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
         }
     }

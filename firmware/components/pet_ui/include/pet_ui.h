@@ -194,7 +194,6 @@ enum {
     PET_UI_ACT_POMO_RESET,  /* 面板 3：重置番茄钟 */
     PET_UI_ACT_POMO_MODE,   /* 面板 3：切换专注/休息 */
     PET_UI_ACT_PRISM,       /* 切换全息棱镜面板 */
-    PET_UI_ACT_MIRROR,      /* 循环硬件镜像模式：无/水平/垂直/双向 */
 };
 
 /* 磁贴点击回调（LVGL 任务上下文），act 取上面 PET_UI_ACT_* */
@@ -219,8 +218,8 @@ void pet_ui_set_sound_state(bool muted, uint8_t vol);
 void pet_ui_set_imu_state(bool on);
 void pet_ui_set_cycle_state(bool on);
 
-/* 全息棱镜状态：高亮下拉菜单棱镜按钮、更新镜像轴标签与底部角标 */
-void pet_ui_set_prism_state(bool active, uint8_t mirror);
+/* 全息棱镜状态：高亮下拉菜单棱镜按钮 */
+void pet_ui_set_prism_state(bool active);
 
 /* 全息棱镜视差偏移（由 QMI8658 倾角驱动，范围建议 -12..+12 px） */
 void pet_ui_set_prism_tilt(int dx, int dy);

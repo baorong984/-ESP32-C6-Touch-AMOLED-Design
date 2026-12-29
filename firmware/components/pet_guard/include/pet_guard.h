@@ -53,6 +53,9 @@ void pet_guard_activity(void);
 /* 切换纯电池节能模式（true 时按电池空闲阈值降亮/熄屏，优先按活动计时） */
 void pet_guard_set_battery_mode(bool on_battery);
 
+/* 常亮锁（棱镜模式）：true 时插线状态下屏蔽未桥接 10s 自动息屏，电池模式仍执行 1min 降亮 / 3min 息屏 */
+void pet_guard_set_keep_awake(bool on);
+
 /* linked 表示最近 30s 内收到过有效 state；now_ms 单调递增 */
 void pet_guard_tick(int64_t now_ms, bool linked);
 
