@@ -123,7 +123,8 @@ static void save_cfg_now(void)
 
 static void play_sound_if_allowed(pet_sound_t sound)
 {
-    if (!s_cfg.mute && !qmi8658_is_face_down()) {
+    /* 棱镜模式下屏幕朝向固定，忽略 IMU 倒扣静音判定 */
+    if (!s_cfg.mute && (s_cfg.prism_mirror == 2 || !qmi8658_is_face_down())) {
         pet_audio_play(sound);
     }
 }
@@ -376,9 +377,11 @@ static void apply_rotation(int rot);
 /* 切面板是用户操作：算活动，保存面板到 NVS，并告诉主机现在该推哪一组数据 */
 static void on_panel(int idx)
 {
+    /* 棱镜全息视图对主机统一上报面板 0，保证走与主页完全一致的 state 推送链路 */
+    int host_idx = (idx == PET_UI_PANEL_PRISM) ? 0 : idx;
     if (s_cycle_auto) {
         /* 自动循环：只让主机换推送内容，不算用户活动、不落盘 */
-        pet_link_send_panel(idx);
+        pet_link_send_panel(host_idx);
         return;
     }
     pet_guard_activity();
@@ -386,7 +389,7 @@ static void on_panel(int idx)
     s_cfg.panel = (uint8_t)idx;
     s_cycle_at = xTaskGetTickCount();
     save_cfg_now();
-    pet_link_send_panel(idx);
+    pet_link_send_panel(host_idx);
 }
 
 /* 分钟变了才重绘顶栏，避免每轮循环都动 LVGL */
@@ -650,14 +653,14 @@ static void do_menu_act(int act)
         break;
     }
     case PET_UI_ACT_MUTE:
-        /* 四档循环：低(35%) → 中(70%) → 高(100%) → 静音 → 低 */
+        /* 四档循环：低(50%) → 中(75%) → 高(95%) → 静音 → 低 */
         if (s_cfg.mute) {
             s_cfg.mute = false;
-            s_cfg.vol = 35;
-        } else if (s_cfg.vol <= 45) {
-            s_cfg.vol = 70;
-        } else if (s_cfg.vol <= 80) {
-            s_cfg.vol = 100;
+            s_cfg.vol = 50;
+        } else if (s_cfg.vol <= 60) {
+            s_cfg.vol = 75;
+        } else if (s_cfg.vol <= 85) {
+            s_cfg.vol = 95;
         } else {
             s_cfg.mute = true;
         }
@@ -668,8 +671,8 @@ static void do_menu_act(int act)
         if (s_cfg.mute) {
             pet_ui_toast("已静音");
         } else {
-            pet_ui_toast(s_cfg.vol <= 45 ? "音量 低"
-                                         : (s_cfg.vol <= 80 ? "音量 中" : "音量 高"));
+            pet_ui_toast(s_cfg.vol <= 60 ? "音量 低"
+                                         : (s_cfg.vol <= 85 ? "音量 中" : "音量 高"));
             play_sound_if_allowed(PET_SOUND_TAP);
         }
         break;
@@ -698,11 +701,22 @@ static void do_menu_act(int act)
         play_sound_if_allowed(PET_SOUND_TAP);
         break;
     case PET_UI_ACT_PRISM: {
+        static int s_prev_normal_panel = 0;
         bool next = !is_prism_mode_on();
+        if (next && pet_ui_panel() < PET_UI_PANEL_PRISM) {
+            s_prev_normal_panel = pet_ui_panel();
+        }
         s_cfg.prism_mirror = next ? 2 : 0;
         apply_rotation(s_rot);
         pet_guard_set_keep_awake(next);
         pet_ui_set_prism_state(next);
+        if (next) {
+            pet_ui_set_panel(PET_UI_PANEL_PRISM);
+        } else {
+            pet_ui_set_panel(s_prev_normal_panel < PET_UI_PANEL_PRISM
+                                 ? s_prev_normal_panel
+                                 : 0);
+        }
         save_cfg_now();
         vTaskDelay(pdMS_TO_TICKS(ROT_SETTLE_MS));
         pet_ui_redraw_all();
@@ -847,7 +861,9 @@ extern "C" void app_main(void)
         pet_ui_set_cycle_state(s_cfg.cycle);
         pet_ui_set_prism_state(is_prism_mode_on());
         pet_ui_set_pomo(&s_pomo);
-        if (s_cfg.panel > 0 && s_cfg.panel < PET_UI_PANEL_COUNT) {
+        if (is_prism_mode_on()) {
+            pet_ui_set_panel(PET_UI_PANEL_PRISM);
+        } else if (s_cfg.panel > 0 && s_cfg.panel < PET_UI_PANEL_COUNT) {
             pet_ui_set_panel(s_cfg.panel);
         }
         Lvgl_unlock();
@@ -1012,24 +1028,8 @@ extern "C" void app_main(void)
             last_imu = xTaskGetTickCount();
             bool sleeping = s_screen_off || (pet_guard_level() == PET_GUARD_OFF);
             qmi_gesture_t g = qmi8658_poll_gesture(sleeping);
-            /* 全息棱镜面板开启时，用六轴重力倾角驱动分层视差位移（低通平滑 ±12px） */
-            if (!sleeping && pet_ui_panel() == PET_UI_PANEL_PRISM &&
-                qmi8658_ready()) {
-                static int16_t s_fx, s_fy;
-                int16_t ax = 0, ay = 0, az = 0;
-                if (qmi8658_accel_mg(&ax, &ay, &az)) {
-                    /* 低通滤波防止抖动：重力分量 ±500mg 映射到 ±12px */
-                    s_fx = (int16_t)((s_fx * 3 + ax) / 4);
-                    s_fy = (int16_t)((s_fy * 3 + ay) / 4);
-                    int tx = (int)(s_fx * 12 / 500);
-                    int ty = (int)(s_fy * 12 / 500);
-                    if (Lvgl_lock(UI_LOCK_MS) == ESP_OK) {
-                        pet_ui_set_prism_tilt(tx, ty);
-                        Lvgl_unlock();
-                    }
-                }
-            }
             /* 仅在电池玩具模式下响应摇一摇；插线状态下的全部 IMU 手势已彻底移除 */
+            /* （同时停用棱镜面板 50ms 视差轮询，避免静置桌面时加速度计噪声反复触发整屏重排） */
             if (s_toy_mode && g == QMI_GESTURE_SHAKE) {
                 s_toy_shake_pending = true;
                 pet_guard_activity();

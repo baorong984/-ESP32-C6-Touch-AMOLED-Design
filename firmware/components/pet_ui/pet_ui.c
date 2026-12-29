@@ -204,6 +204,7 @@ static lv_obj_t *prism_time_w;
 static lv_obj_t *prism_spec_box;
 static lv_obj_t *prism_spec_bar[PRISM_SPEC_COUNT];
 static lv_obj_t *prism_status_lbl;
+static lv_obj_t *prism_cnt_lbl[3]; /* 桥接态三态计数：异常 / 进行中 / 待操作 */
 static int32_t s_prism_phase;
 static int s_prism_bob;
 static int s_prism_tilt_x;
@@ -1375,14 +1376,25 @@ static void prism_apply_positions(void)
 
     lv_obj_set_pos(prism_ring_bg, PRISM_CX - ps(172) - tx / 4,
                    PRISM_CY - ps(172) - ty / 4);
-    lv_obj_set_pos(prism_arc_r, PRISM_CX - ps(164) - tx / 3,
-                   PRISM_CY - ps(164) - ty / 3);
-    lv_obj_set_pos(prism_arc_c, PRISM_CX - ps(153) + (tx * 3) / 10,
-                   PRISM_CY - ps(153) + (ty * 3) / 10);
-    lv_obj_set_pos(prism_arc_b, PRISM_CX - ps(153) + (tx * 2) / 10,
-                   PRISM_CY - ps(153) + (ty * 2) / 10);
-    lv_obj_set_pos(prism_arc_g, PRISM_CX - ps(141) + tx / 2,
-                   PRISM_CY - ps(141) + ty / 2);
+    if (s_prism_on) {
+        lv_obj_set_pos(prism_arc_r, PRISM_CX - ps(164) - tx / 3,
+                       PRISM_CY - ps(164) - ty / 3);
+        lv_obj_set_pos(prism_arc_g, PRISM_CX - ps(164) - tx / 3,
+                       PRISM_CY - ps(164) - ty / 3);
+        lv_obj_set_pos(prism_arc_b, PRISM_CX - ps(164) - tx / 3,
+                       PRISM_CY - ps(164) - ty / 3);
+        lv_obj_set_pos(prism_arc_c, PRISM_CX - ps(153) + (tx * 3) / 10,
+                       PRISM_CY - ps(153) + (ty * 3) / 10);
+    } else {
+        lv_obj_set_pos(prism_arc_r, PRISM_CX - ps(164) - tx / 3,
+                       PRISM_CY - ps(164) - ty / 3);
+        lv_obj_set_pos(prism_arc_c, PRISM_CX - ps(153) + (tx * 3) / 10,
+                       PRISM_CY - ps(153) + (ty * 3) / 10);
+        lv_obj_set_pos(prism_arc_b, PRISM_CX - ps(153) + (tx * 2) / 10,
+                       PRISM_CY - ps(153) + (ty * 2) / 10);
+        lv_obj_set_pos(prism_arc_g, PRISM_CX - ps(141) + tx / 2,
+                       PRISM_CY - ps(141) + ty / 2);
+    }
 
     for (int i = 0; i < PRISM_STAR_COUNT; i++) {
         int px_s = PRISM_CX + ps(kPrismStars[i].dx) - kPrismStars[i].size / 2 +
@@ -1405,7 +1417,9 @@ static void prism_apply_positions(void)
         time_split = s_prism_on ? 1 : 3;
     }
 
-    /* RGB 三层色散时钟：棱镜模式下收窄偏移以减少物理重影叠加 */
+    /* RGB 分光时钟：棱镜模式下隐藏刻意的青/品红偏移层，只保留单层锐利纯白时钟以减少重影 */
+    lv_obj_set_hidden(prism_time_c, s_prism_on);
+    lv_obj_set_hidden(prism_time_m, s_prism_on);
     lv_obj_set_pos(prism_time_c, 60 - time_split + tx,
                    time_y - (s_prism_on ? 0 : 1) + ty);
     lv_obj_set_pos(prism_time_m, 60 + time_split + tx,
@@ -1417,25 +1431,40 @@ static void prism_apply_positions(void)
     lv_obj_set_pos(prism_spec_box, PRISM_CX - ps(82) + (tx * 8) / 10,
                    px(268) + (ty * 8) / 10);
     lv_obj_set_pos(prism_status_lbl, 90 + (tx * 8) / 10,
-                   px(s_has_pet_frame ? 350 : 292) + (ty * 8) / 10);
+                   px(s_has_pet_frame ? 344 : 292) + (ty * 8) / 10);
+    if (prism_cnt_lbl[0]) {
+        int cy = px(s_has_pet_frame ? 340 : 292) + (ty * 8) / 10;
+        int ox = (tx * 8) / 10;
+        lv_obj_set_pos(prism_cnt_lbl[0], 70 + ox, cy);
+        lv_obj_set_pos(prism_cnt_lbl[1], 180 + ox, cy);
+        lv_obj_set_pos(prism_cnt_lbl[2], 298 + ox, cy);
+    }
 }
 
 static void prism_anim_cb(void *var, int32_t v)
 {
+    static uint32_t s_last_ms;
+    uint32_t now = lv_tick_get();
     int deg = (int)(v % 360);
-    int bob_phase = (int)((v / 2) % 360);
-    /* LVGL 整型 sin：返回 -32768..32767，折算成 ±4px 悬浮呼吸 */
-    int bob = (int)((lv_trigo_sin(bob_phase) * 4) / LV_TRIGO_SIN_MAX);
 
     (void)var;
+    /* 单核 ESP32-C6：限制 4 个大圆环重绘速率（~4fps），防止 lvgl 独占 CPU0 饿死 main/串口轮询 */
+    if (s_last_ms != 0 && lv_tick_elaps(s_last_ms) < 250) {
+        return;
+    }
+    s_last_ms = now;
     s_prism_phase = deg;
-    s_prism_bob = bob;
+    s_prism_bob = 0;
 
-    lv_arc_set_rotation(prism_arc_r, (uint32_t)deg);
-    lv_arc_set_rotation(prism_arc_c, (uint32_t)((360 - (deg * 3) / 2 % 360) % 360));
-    lv_arc_set_rotation(prism_arc_b, (uint32_t)((180 + (360 - (deg * 3) / 2 % 360)) % 360));
-    lv_arc_set_rotation(prism_arc_g, (uint32_t)((90 + deg / 2) % 360));
-    lv_obj_set_y(prism_pet_clip, px(92) + s_prism_bob + (s_prism_tilt_y * 6) / 10);
+    if (s_prism_on) {
+        /* 棱镜模式下仅旋转细内环，外环三段（异常红/进行中绿/待操作黄）固定位置方便余光读状态 */
+        lv_arc_set_rotation(prism_arc_c, (uint32_t)((360 - (deg * 3) / 2 % 360) % 360));
+    } else {
+        lv_arc_set_rotation(prism_arc_r, (uint32_t)deg);
+        lv_arc_set_rotation(prism_arc_c, (uint32_t)((360 - (deg * 3) / 2 % 360) % 360));
+        lv_arc_set_rotation(prism_arc_b, (uint32_t)((180 + (360 - (deg * 3) / 2 % 360)) % 360));
+        lv_arc_set_rotation(prism_arc_g, (uint32_t)((90 + deg / 2) % 360));
+    }
 }
 
 static void prism_set_anim(bool run)
@@ -1502,11 +1531,24 @@ static void refresh_prism_view(void)
                      (unsigned)s_prism_counts[1]);
             break;
         default:
-            snprintf(status_buf, sizeof(status_buf), "全息待机");
+            snprintf(status_buf, sizeof(status_buf), "已就绪");
             break;
         }
+    } else if (s_prism_on) {
+        /* 非桥接态（方案A）：暗青低饱和度光环 + 简洁“离线”标记，与桥接态一眼区分 */
+        c_main = 0x35505C;
+        c_alt = 0x263A44;
+        c_sub = 0x1D2D36;
+        c_hi = 0x2D4450;
+        snprintf(status_buf, sizeof(status_buf), "离线");
     } else {
         status_buf[0] = '\0';
+    }
+
+    for (int i = 0; i < PRISM_STAR_COUNT; i++) {
+        if (prism_star[i]) {
+            lv_obj_set_hidden(prism_star[i], s_prism_on && !s_prism_connected);
+        }
     }
 
     lv_obj_set_style_arc_color(prism_arc_c, lv_color_hex(c_main), LV_PART_INDICATOR);
@@ -1516,7 +1558,9 @@ static void refresh_prism_view(void)
     lv_obj_set_style_border_color(prism_pet_clip, lv_color_hex(c_main), LV_PART_MAIN);
     lv_obj_set_style_text_color(prism_time_c, lv_color_hex(c_main), LV_PART_MAIN);
     lv_obj_set_style_text_color(prism_time_m, lv_color_hex(c_alt), LV_PART_MAIN);
-    lv_obj_set_style_text_color(prism_status_lbl, lv_color_hex(c_main), LV_PART_MAIN);
+    lv_obj_set_style_text_color(prism_status_lbl,
+                                  lv_color_hex(s_prism_connected ? c_main : 0x5A6B75),
+                                  LV_PART_MAIN);
     lv_obj_set_style_text_color(prism_top_badge, lv_color_hex(c_sub), LV_PART_MAIN);
 
     clk = s_clock_hhmm[0] ? s_clock_hhmm : "--:--";
@@ -1524,7 +1568,68 @@ static void refresh_prism_view(void)
     lv_label_set_text(prism_time_m, clk);
     lv_label_set_text(prism_time_w, clk);
     lv_label_set_text(prism_status_lbl, status_buf);
-    lv_obj_set_hidden(prism_status_lbl, status_buf[0] == '\0');
+    lv_obj_set_hidden(prism_status_lbl, s_prism_connected || status_buf[0] == '\0');
+    if (prism_cnt_lbl[0]) {
+        /* 选项2（极致极简）：棱镜开时三态已融入外环，不再显示底部文字计数 */
+        for (int i = 0; i < 3; i++) {
+            lv_obj_set_hidden(prism_cnt_lbl[i], true);
+        }
+    }
+
+    if (s_prism_on) {
+        uint32_t cnt[3] = { s_prism_counts[0], s_prism_counts[1], s_prism_counts[2] };
+        lv_obj_t *seg[3] = { prism_arc_r, prism_arc_g, prism_arc_b };
+        static const uint32_t kSegCol[3] = { COLOR_ERROR, COLOR_RUNNING, COLOR_WAITING };
+        uint32_t total = cnt[0] + cnt[1] + cnt[2];
+        int active_n = (cnt[0] > 0) + (cnt[1] > 0) + (cnt[2] > 0);
+
+        if (!s_prism_connected || total == 0) {
+            for (int i = 0; i < 3; i++) {
+                lv_obj_set_hidden(seg[i], true);
+            }
+            lv_obj_set_style_arc_color(prism_arc_c,
+                                       lv_color_hex(s_prism_connected ? COLOR_PRISM_CYAN : 0x35505C),
+                                       LV_PART_INDICATOR);
+        } else {
+            int gap = active_n > 1 ? 10 : 0;
+            int usable = 360 - gap * active_n;
+            int cur_deg = 270;
+            int used = 0;
+            int seen = 0;
+            uint32_t inner_col = cnt[0] > 0 ? COLOR_ERROR
+                                            : (cnt[1] > 0 ? COLOR_RUNNING : COLOR_WAITING);
+            lv_obj_set_style_arc_color(prism_arc_c, lv_color_hex(inner_col),
+                                       LV_PART_INDICATOR);
+            for (int i = 0; i < 3; i++) {
+                if (cnt[i] == 0) {
+                    lv_obj_set_hidden(seg[i], true);
+                    continue;
+                }
+                seen++;
+                int sweep = (seen == active_n)
+                                ? (usable - used)
+                                : (int)((usable * cnt[i]) / total);
+                if (sweep < 18 && seen < active_n && usable - used > 36) {
+                    sweep = 18;
+                }
+                if (sweep < 6) {
+                    sweep = 6;
+                }
+                used += sweep;
+                lv_obj_set_style_arc_color(seg[i], lv_color_hex(kSegCol[i]),
+                                           LV_PART_INDICATOR);
+                lv_arc_set_rotation(seg[i], (uint32_t)(cur_deg % 360));
+                lv_arc_set_angles(seg[i], 0, (uint32_t)sweep);
+                lv_obj_set_hidden(seg[i], false);
+                cur_deg += sweep + gap;
+            }
+        }
+    } else {
+        for (int i = 0; i < 3; i++) {
+            lv_obj_t *seg[3] = { prism_arc_r, prism_arc_g, prism_arc_b };
+            lv_obj_set_hidden(seg[i], false);
+        }
+    }
 
     if (s_has_pet_frame) {
         lv_image_set_src(prism_pet_img, &frame_dsc);
@@ -1535,8 +1640,8 @@ static void refresh_prism_view(void)
     } else {
         lv_obj_set_hidden(prism_pet_clip, true);
         lv_obj_set_hidden(prism_pet_img, true);
-        lv_obj_set_hidden(prism_top_badge, false);
-        lv_obj_set_hidden(prism_spec_box, false);
+        lv_obj_set_hidden(prism_top_badge, s_prism_on);
+        lv_obj_set_hidden(prism_spec_box, s_prism_on);
     }
 
     prism_apply_positions();
@@ -1597,11 +1702,18 @@ static void build_panel_prism(lv_obj_t *parent)
                                   LV_PART_MAIN);
     lv_obj_set_style_border_opa(prism_ring_bg, LV_OPA_COVER, LV_PART_MAIN);
 
-    /* RGB 分光色散轨道环 */
-    prism_arc_r = make_prism_arc(parent, ps(328), 4, COLOR_PRISM_MAG, 22, 108);
-    prism_arc_c = make_prism_arc(parent, ps(306), 6, COLOR_PRISM_CYAN, 200, 152);
-    prism_arc_b = make_prism_arc(parent, ps(306), 3, COLOR_PRISM_VIO, 20, 62);
-    prism_arc_g = make_prism_arc(parent, ps(282), 3, COLOR_PRISM_MINT, 115, 92);
+    /* 外环三态比例弧（棱镜开时三段同直径 328px，分别对应 异常红 / 进行中绿 / 待操作黄） */
+    if (s_prism_on) {
+        prism_arc_r = make_prism_arc(parent, ps(328), 6, COLOR_ERROR, 270, 90);
+        prism_arc_g = make_prism_arc(parent, ps(328), 6, COLOR_RUNNING, 0, 90);
+        prism_arc_b = make_prism_arc(parent, ps(328), 6, COLOR_WAITING, 90, 90);
+        prism_arc_c = make_prism_arc(parent, ps(306), 3, COLOR_PRISM_CYAN, 200, 96);
+    } else {
+        prism_arc_r = make_prism_arc(parent, ps(328), 4, COLOR_PRISM_MAG, 22, 108);
+        prism_arc_c = make_prism_arc(parent, ps(306), 6, COLOR_PRISM_CYAN, 200, 152);
+        prism_arc_b = make_prism_arc(parent, ps(306), 3, COLOR_PRISM_VIO, 20, 62);
+        prism_arc_g = make_prism_arc(parent, ps(282), 3, COLOR_PRISM_MINT, 115, 92);
+    }
 
     /* 悬浮全息粒子 */
     for (int i = 0; i < PRISM_STAR_COUNT; i++) {
@@ -1613,13 +1725,15 @@ static void build_panel_prism(lv_obj_t *parent)
         lv_obj_set_style_bg_opa(prism_star[i], 210, LV_PART_MAIN);
     }
 
-    /* 悬浮桌宠胶囊视窗：不开启 clip_corner（LVGL 9 会申请整块离屏层，易撑爆 80KB 池） */
+    /* 悬浮桌宠胶囊视窗：棱镜模式下纯黑底无边框（AMOLED 纯黑融底且避免透明层重绘闪烁）；普通模式下保留微边框 */
     prism_pet_clip = make_plain(parent, PRISM_CX - ps(PRISM_PET_W + 6) / 2, px(92),
                                 ps(PRISM_PET_W + 6), ps(PRISM_PET_H + 6));
     lv_obj_set_style_radius(prism_pet_clip, 6, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(prism_pet_clip, lv_color_hex(STAGE_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(prism_pet_clip,
+                              lv_color_hex(s_prism_on ? 0x000000 : STAGE_COLOR),
+                              LV_PART_MAIN);
     lv_obj_set_style_bg_opa(prism_pet_clip, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(prism_pet_clip, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_width(prism_pet_clip, s_prism_on ? 0 : 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(prism_pet_clip, lv_color_hex(COLOR_PRISM_CYAN),
                                   LV_PART_MAIN);
     lv_obj_set_style_border_opa(prism_pet_clip, 190, LV_PART_MAIN);
@@ -1668,11 +1782,27 @@ static void build_panel_prism(lv_obj_t *parent)
         lv_obj_set_style_bg_opa(prism_spec_bar[i], LV_OPA_COVER, LV_PART_MAIN);
     }
 
-    /* 状态提示文字（未连接时隐藏，不显示“全息棱镜”） */
+    /* 状态提示文字（未连接时显示暗灰“离线”；连接后隐藏，改显三态计数） */
     prism_status_lbl = make_label(parent, 90, px(292), 300, COLOR_PRISM_CYAN);
     lv_obj_set_style_text_font(prism_status_lbl, &noto_ui_24, LV_PART_MAIN);
     lv_label_set_text(prism_status_lbl, "");
     lv_obj_set_hidden(prism_status_lbl, true);
+
+    /* 桥接态三态计数行：异常（红）/ 进行中（绿）/ 待操作（黄） */
+    {
+        static const uint32_t kCntColors[3] = {
+            COLOR_ERROR, COLOR_RUNNING, COLOR_WAITING
+        };
+        static const int kCntX[3] = { 70, 180, 298 };
+        static const int kCntW[3] = { 104, 116, 112 };
+        for (int i = 0; i < 3; i++) {
+            prism_cnt_lbl[i] = make_label(parent, kCntX[i], px(340), kCntW[i],
+                                          kCntColors[i]);
+            lv_obj_set_style_text_font(prism_cnt_lbl[i], &noto_ui_24, LV_PART_MAIN);
+            lv_label_set_text(prism_cnt_lbl[i], "");
+            lv_obj_set_hidden(prism_cnt_lbl[i], true);
+        }
+    }
 
     refresh_prism_view();
 }
@@ -1699,6 +1829,7 @@ static void prism_destroy(void)
     prism_spec_box = NULL;
     memset(prism_spec_bar, 0, sizeof(prism_spec_bar));
     prism_status_lbl = NULL;
+    memset(prism_cnt_lbl, 0, sizeof(prism_cnt_lbl));
 }
 
 static void prism_ensure(void)
@@ -2089,13 +2220,20 @@ void pet_ui_set_battery(uint8_t pct, bool charging)
 
 void pet_ui_show_frame(const uint8_t *rgb565)
 {
+    bool was_empty = !s_has_pet_frame;
     frame_dsc.data = rgb565;
     s_has_pet_frame = true;
     lv_image_set_src(pet_img, &frame_dsc);
     lv_obj_set_hidden(pet_img, false);
     lv_obj_invalidate(pet_img);
-    if (s_panel == PET_UI_PANEL_PRISM) {
-        refresh_prism_view();
+    if (s_panel == PET_UI_PANEL_PRISM && prism_pet_img) {
+        if (was_empty) {
+            refresh_prism_view();
+        } else {
+            /* 仅局部刷新桌宠图像，避免每帧重绘 4 个大圆环和全部文字导致闪烁 */
+            lv_image_set_src(prism_pet_img, &frame_dsc);
+            lv_obj_invalidate(prism_pet_img);
+        }
     }
 }
 
@@ -2168,7 +2306,12 @@ void pet_ui_set_panel(int idx)
 {
     int n = PET_UI_PANEL_COUNT;
 
-    idx = ((idx % n) + n) % n;
+    if (s_prism_on) {
+        /* 方案A：棱镜开启期间锁定在极简全息视图，防止误触跳进密集卡片面板 */
+        idx = PET_UI_PANEL_PRISM;
+    } else {
+        idx = ((idx % n) + n) % n;
+    }
     if (idx == s_panel) {
         return;
     }
@@ -2360,7 +2503,7 @@ void pet_ui_set_sound_state(bool muted, uint8_t vol)
     }
     if (lbl) {
         const char *txt = muted ? "静音"
-                                : (vol <= 45 ? "音低" : (vol <= 80 ? "音中" : "音高"));
+                                : (vol <= 60 ? "音低" : (vol <= 85 ? "音中" : "音高"));
         lv_label_set_text(lbl, txt);
         lv_obj_set_style_text_color(lbl, fg, LV_PART_MAIN);
     }

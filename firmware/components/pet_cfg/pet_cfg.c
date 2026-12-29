@@ -49,7 +49,7 @@ static void set_defaults(pet_cfg_t *c)
     c->rot = 0;
     c->panel = 0;
     c->mute = false;
-    c->vol = 70;
+    c->vol = 75;
     c->imu_gestures = true;
     c->cycle = false;
     c->prism_mirror = 0;
@@ -73,7 +73,7 @@ static void clamp_cfg(pet_cfg_t *c)
         c->prism_mirror = 0;
     }
     if (c->vol > 100) {
-        c->vol = 70;
+        c->vol = 75;
     }
     if (c->pomo_work_min < 1 || c->pomo_work_min > 90) {
         c->pomo_work_min = 25;
