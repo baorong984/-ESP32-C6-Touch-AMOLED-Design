@@ -3,7 +3,7 @@
 USB 线连 Windows 主机，接收主机推送的 AI Agent 会话状态，在 480×480 AMOLED 上显示
 「桌宠动画 + 服务状态 + 会话计数」，会话四态变化时切换桌宠动作。
 
-本仓库只实现**设备端**。主机侧串口桥与素材转码在 `AI-WORKFOLOW-HARNESS` 仓库；
+本仓库只实现**设备端**（并附带独立的离线全息棱镜固件 `prism-firmware/`）；
 本仓库不存放任何图片/桌宠素材，换桌宠由主机重新下发。
 
 ## 文档
@@ -92,8 +92,8 @@ python tools\pet_smoke.py --port COM5 --atlas
 设备不能解码 WebP/GIF，换桌宠要先在主机侧转码成 RGB565 图集：
 
 ```cmd
-python tools\make_atlas.py --pet-dir D:\Project\AI-WORKFOLOW-HARNESS\apps\electron\pet\assets\bamboo
-python tools\pet_smoke.py --port COM5 --atlas-file tools\out\bamboo
+python tools\make_atlas.py --pet-dir <桌宠素材目录>
+python tools\pet_smoke.py --port COM5 --atlas-file tools\out\<桌宠名>
 ```
 
 转码产物落在 `tools/out/`（已 gitignore，本仓库保持零素材）。精灵图各行对应哪个动作
