@@ -34,6 +34,7 @@ firmware/     ESP-IDF 工程（基于微雪官方例程改 CO5300 驱动）
     pet_guard/  防烧屏：像素位移、空闲降亮/熄屏、断连保护
 sim/          桌面无头预览器（同一份 pet_ui 代码，导出 PNG）
 tools/        图集转码、字体生成、真机冒烟、协议检查与假设备联调
+prism-firmware/ 独立全息棱镜固件（holo_prism，仅复用板级驱动，离线 5 场景）
 docs/         设计与协议文档
 ```
 
@@ -123,3 +124,32 @@ python tools\gen_fonts.py
 依赖：`fonttools`、`lv_font_conv`（`npm install lv_font_conv`）。产物
 `firmware/components/pet_font/noto_24.c` / `noto_32.c` / `noto_48.c` 已入库，
 重新生成会覆盖它们；字体授权见同目录的 `NOTO-ATTRIBUTION.txt`（SIL OFL 1.1）。
+
+## 独立全息棱镜固件（`prism-firmware/`）
+
+本仓库另提供一套**完全独立、离线运行**的全息棱镜演示固件 `holo_prism`：仅复用
+`firmware/components/` 下的板级硬件驱动（`app_bsp`、`port_bsp`、`pmicpower`、
+`qmi8658`、`pcf85063`），不包含桌宠、串口协议或主机桥接代码，不擦除原有 `pet` 图集分区。
+
+- **5 个纯黑融底全息场景**（`160×160` RGB565_SWAPPED 3× 整数放大至 `480×480`）：
+  - `TANK`（赛博鱼缸）：5 条霓虹摆尾鱼、上升气泡、摇曳水草与焦散网格；点击投喂并泛起涟漪，倾斜控制水流，摇一摇惊散鱼群。
+  - `TREE`（赛博圣诞树）：260 点 3D 螺旋景深粒子树、彩灯、全息底座圆环、星顶与飘雪；点击触发流光脉冲，倾斜控制转速与风向，摇一摇触发暴雪。
+  - `BOOM`（赛博烟花）：升空火箭、多色爆裂与余辉拖尾；点击指定位置引爆，摇一摇三发齐射，倾斜带微风偏吹。
+  - `CLK`（赛博时钟）：离线读取 PCF85063 RTC 时间，三层动态光环与秒针弧；点击或摇一摇切换 4 套霓虹配色。
+  - `RAIN`（数字雨 / 霓虹粒子星云）：32 列矩阵雨与余辉拖尾；点击扩散冲击波，倾斜风偏，摇一摇超速脉冲。
+- **顶部控制与按键**：
+  - 左侧 **`35%` / `70%` / `100%`**：3 档亮度循环。
+  - 中间 **`0` / `90` / `180` / `270`**：一键切换显示旋转（默认 `90`，插口朝右）。
+  - 右侧 **`FLIP*` / `FLAT`**：一键开关棱镜垂直镜像（默认 `FLIP*` 开启）。
+  - **BOOT 键短按**：切换下一个场景。
+
+### 构建与烧录
+
+```powershell
+Set-Location D:\Project\ESP32-C6-Touch-AMOLED-Design\prism-firmware
+$env:IDF_TOOLS_PATH = 'D:\Project\0-tools\env\esp-idf\toolchain'
+& D:\Project\0-tools\env\esp-idf\esp-idf\export.ps1
+idf.py -p COM5 build flash
+```
+
+> 说明：Windows 若未启用长路径（`LongPathsEnabled = 0`），`prism-firmware/CMakeLists.txt` 已自动追加归一化的 C++ multilib `-isystem` 头文件路径作为兜底。
